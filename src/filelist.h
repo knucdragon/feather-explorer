@@ -1,0 +1,128 @@
+// 파일 목록 컨트롤 — 보이는 줄만 그리는 가상 목록 (여러 열 목록 / 자세히)
+#pragma once
+#include "gfx.h"
+#include "model.h"
+#include "shell.h"
+#include <map>
+#include <set>
+
+struct TabState {
+    std::wstring path;
+    std::vector<std::wstring> back, fwd;
+    std::vector<Entry> items;
+    int focus = 0, anchor = 0;
+    int top = 0;            // 자세히: 맨 위 줄 / 여러 열: 맨 왼쪽 열
+    int viewMode = 0;       // 0 여러 열 목록, 1 자세히
+    int sortKey = 0;
+    bool sortDesc = false;
+    uint64_t generation = 0;
+    bool loading = false;
+    ULONGLONG loadStart = 0;
+    DWORD error = 0;
+    std::wstring restoreFocus;               // 다시 읽은 뒤 포커스 둘 이름
+    std::set<std::wstring> restoreSelect;    // 다시 읽은 뒤 선택할 이름(소문자)
+    bool restoreKeepView = false;
+    float colWidthHint = 0;                  // 여러 열 목록의 열 너비
+};
+
+class FileList;
+
+class FileListHost {
+public:
+    virtual ~FileListHost() = default;
+    virtual void ListActivated(FileList*) = 0;
+    virtual void ListOpen(FileList*, int index) = 0;
+    virtual void ListOpenNewTab(FileList*, int index) = 0;
+    virtual bool ListKey(FileList*, UINT vk, bool ctrl, bool shift, bool alt) = 0;
+    virtual void ListSelectionChanged(FileList*) = 0;
+    virtual void ListContextMenu(FileList*, POINT screenPt, bool onItem, bool extended) = 0;
+    virtual void ListRename(FileList*, int index, const std::wstring& newName) = 0;
+    virtual void ListDrop(FileList*, const std::vector<std::wstring>& files, const std::wstring& targetDir, DWORD effect) = 0;
+    virtual bool ListIsActive(FileList*) = 0;
+};
+
+class FileList : public gfx::D2DWindow {
+public:
+    FileList(FileListHost* host) : host_(host) {}
+    ~FileList() override;
+    bool Create(HWND parent);
+    void SetTab(TabState* t);
+    TabState* Tab() const { return tab_; }
+
+    // 조작
+    void EnsureVisible(int index);
+    void SetFocusIndex(int index, bool select, bool extend, bool keepOthers);
+    void SelectAll(bool on);
+    void InvertSelection();
+    int SelectedCount() const;
+    uint64_t SelectedBytes() const;
+    std::vector<int> SelectedIndexes() const;  // 없으면 포커스 항목
+    std::wstring FullPath(int index) const;
+    void BeginRename(int index);
+    bool Renaming() const { return edit_ != nullptr; }
+    void Relayout();
+    void OnItemsChanged();     // 새 목록 반영
+    void ApplyIcons(uint64_t gen, std::vector<shell::IconResult>* r);
+    void SetDropHighlight(int index) { if (dropHi_ != index) { dropHi_ = index; Invalidate(); } }
+    int HitTest(float xDip, float yDip, bool* onEmpty = nullptr) const;
+
+protected:
+    void OnPaint(ID2D1DeviceContext* dc) override;
+    LRESULT OnMessage(UINT msg, WPARAM wp, LPARAM lp) override;
+    void OnDeviceLost() override { iconBmps_.clear(); }
+
+private:
+    // 배치
+    float RowH() const { return 22.f; }
+    float HeaderH() const { return tab_ && tab_->viewMode == 1 ? 24.f : 0.f; }
+    int RowsPerCol() const;
+    int VisibleRows() const;
+    int VisibleCols() const;
+    float ColW() const;
+    D2D1_RECT_F ItemRect(int index) const;
+    void UpdateScrollBars();
+    void ScrollTo(int top);
+    int Count() const { return tab_ ? (int)tab_->items.size() : 0; }
+
+    void PaintDetails();
+    void PaintList();
+    void PaintItemCell(int i, const D2D1_RECT_F& r, bool details);
+    void PaintEmptyState();
+    ID2D1Bitmap* IconBitmap(int index);
+
+    void OnKeyDown(UINT vk);
+    void OnChar(wchar_t ch);
+    void OnLButtonDown(int x, int y, WPARAM keys, bool dbl);
+    void OnMouseMove(int x, int y, WPARAM keys);
+    void OnLButtonUp(int x, int y);
+    void HeaderClick(float x);
+    void Changed();
+
+    // 이름 바꾸기 편집 상자
+    static LRESULT CALLBACK EditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+    void EndRename(bool commit);
+
+    FileListHost* host_;
+    TabState* tab_ = nullptr;
+    Com<IDWriteTextFormat> fName_, fSmall_, fHeader_, fBig_;
+    std::map<int, Com<ID2D1Bitmap>> iconBmps_;
+    shell::DropTarget* drop_ = nullptr;
+    int hover_ = -1;
+    int dropHi_ = -1;
+    bool focused_ = false;
+    // 끌어 선택
+    bool banding_ = false;
+    D2D1_POINT_2F bandStart_{}, bandEnd_{};
+    std::vector<bool> bandBase_;
+    // 이름 입력 이동
+    std::wstring typeBuf_;
+    ULONGLONG typeTime_ = 0;
+    // 편집
+    HWND edit_ = nullptr;
+    int editIndex_ = -1;
+    HFONT editFont_ = nullptr;
+    // 클릭 후 선택 정리
+    int pendingSingle_ = -1;
+    // 자세히 보기 열 너비
+    float colExt_ = 64, colSize_ = 84, colDate_ = 124, colAttr_ = 52;
+};

@@ -1,0 +1,370 @@
+// 파일 작업 엔진 자동 시험 — 빌드마다 실행 (대원칙: 파일 손실 금지)
+#include "../src/fileops.h"
+#include "../src/util.h"
+#include <cstdio>
+#include <fstream>
+#include <io.h>
+#include <fcntl.h>
+
+static int g_fail = 0, g_pass = 0;
+#define CHECK(cond) do { if (cond) { ++g_pass; } else { ++g_fail; wprintf(L"  실패: %hs (%d행)\n", #cond, __LINE__); } } while (0)
+
+using util::Join;
+using util::LongPath;
+
+struct AutoHost : ops::Host {
+    ops::ConflictAction conflict = ops::ConflictAction::Skip;
+    bool applyAll = false;
+    ops::ErrorAction onError = ops::ErrorAction::Skip;
+    int conflicts = 0, errors = 0, progressCalls = 0;
+    int cancelAfterProgress = -1;
+    ops::ConflictAnswer OnConflict(const ops::ConflictInfo&) override { ++conflicts; return {conflict, applyAll}; }
+    ops::ErrorAction OnError(const std::wstring&, DWORD, const std::wstring&) override { ++errors; return onError; }
+    void OnProgress(const ops::Progress&) override { ++progressCalls; }
+    bool Cancelled() override { return cancelAfterProgress >= 0 && progressCalls >= cancelAfterProgress; }
+};
+
+static std::wstring g_root;
+
+static void WriteFile(const std::wstring& path, const std::string& data) {
+    HANDLE h = CreateFileW(LongPath(path).c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD w = 0;
+    if (h != INVALID_HANDLE_VALUE) { WriteFile(h, data.data(), (DWORD)data.size(), &w, nullptr); CloseHandle(h); }
+}
+static std::string ReadAll(const std::wstring& path) {
+    HANDLE h = CreateFileW(LongPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "<없음>";
+    std::string s; char buf[65536]; DWORD r = 0;
+    while (ReadFile(h, buf, sizeof(buf), &r, nullptr) && r) s.append(buf, r);
+    CloseHandle(h);
+    return s;
+}
+static bool Exists(const std::wstring& p) { return GetFileAttributesW(LongPath(p).c_str()) != INVALID_FILE_ATTRIBUTES; }
+static void MkDir(const std::wstring& p) { CreateDirectoryW(LongPath(p).c_str(), nullptr); }
+static void RmTree(const std::wstring& p) {
+    DWORD a = GetFileAttributesW(LongPath(p).c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) return;
+    if ((a & FILE_ATTRIBUTE_DIRECTORY) && !(a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        WIN32_FIND_DATAW fd;
+        HANDLE h = FindFirstFileW(LongPath(Join(p, L"*")).c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do { if (wcscmp(fd.cFileName, L".") && wcscmp(fd.cFileName, L"..")) RmTree(Join(p, fd.cFileName)); } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+    SetFileAttributesW(LongPath(p).c_str(), FILE_ATTRIBUTE_NORMAL);
+    if (a & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW(LongPath(p).c_str()); else DeleteFileW(LongPath(p).c_str());
+}
+static int CountTempParts(const std::wstring& dir) {
+    int n = 0;
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileW(LongPath(Join(dir, L"*")).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do {
+        if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+        if (ops::IsTempPartName(fd.cFileName)) ++n;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+            n += CountTempParts(Join(dir, fd.cFileName));
+    } while (FindNextFileW(h, &fd));
+    FindClose(h);
+    return n;
+}
+static FILETIME MTime(const std::wstring& p) {
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    GetFileAttributesExW(LongPath(p).c_str(), GetFileExInfoStandard, &d);
+    return d.ftLastWriteTime;
+}
+static void SetMTime(const std::wstring& p, int64_t daysAgo) {
+    HANDLE h = CreateFileW(LongPath(p).c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    FILETIME now; GetSystemTimeAsFileTime(&now);
+    ULARGE_INTEGER u; u.LowPart = now.dwLowDateTime; u.HighPart = now.dwHighDateTime;
+    u.QuadPart -= (ULONGLONG)daysAgo * 24ull * 3600ull * 10000000ull;
+    FILETIME ft; ft.dwLowDateTime = u.LowPart; ft.dwHighDateTime = u.HighPart;
+    SetFileTime(h, nullptr, nullptr, &ft);
+    CloseHandle(h);
+}
+static std::wstring Fresh(const wchar_t* name) {
+    std::wstring d = Join(g_root, name);
+    RmTree(d);
+    MkDir(d);
+    return d;
+}
+static ops::Result RunOp(ops::Kind k, std::vector<std::wstring> src, std::wstring dest, AutoHost& h) {
+    ops::Request r; r.kind = k; r.sources = std::move(src); r.destDir = std::move(dest);
+    return ops::Run(r, h);
+}
+
+static void TestNames() {
+    wprintf(L"[이름 검사]\n");
+    CHECK(util::ValidateName(L"보고서.hwpx").empty());
+    CHECK(!util::ValidateName(L"a:b").empty());
+    CHECK(!util::ValidateName(L"con.txt").empty());
+    CHECK(!util::ValidateName(L"NUL").empty());
+    CHECK(!util::ValidateName(L"끝에 공백 ").empty());
+    CHECK(!util::ValidateName(L"끝에마침표.").empty());
+    CHECK(!util::ValidateName(L"   ").empty());
+    CHECK(util::ValidateName(L"console.txt").empty());
+    CHECK(ops::IsTempPartName(L"~fx0a1b2c3d.fxpart"));
+    CHECK(!ops::IsTempPartName(L"보고서.fxpart"));
+    CHECK(util::IsSameOrInside(L"C:\\a\\b", L"C:\\a"));
+    CHECK(!util::IsSameOrInside(L"C:\\ab", L"C:\\a"));
+    CHECK(util::Parent(L"C:\\a") == L"C:\\");
+    CHECK(util::Parent(L"C:\\") == L"");
+}
+
+static void TestCopyFile() {
+    wprintf(L"[파일 복사: 내용·날짜 보존, 임시 파일 없음]\n");
+    auto s = Fresh(L"cf_src"), d = Fresh(L"cf_dst");
+    WriteFile(Join(s, L"한글 파일.txt"), "hello 깃털");
+    SetMTime(Join(s, L"한글 파일.txt"), 30);
+    AutoHost h;
+    auto r = RunOp(ops::Kind::Copy, {Join(s, L"한글 파일.txt")}, d, h);
+    CHECK(r.failures.empty());
+    CHECK(r.itemsDone == 1);
+    CHECK(ReadAll(Join(d, L"한글 파일.txt")) == "hello 깃털");
+    FILETIME a = MTime(Join(s, L"한글 파일.txt")), b = MTime(Join(d, L"한글 파일.txt"));
+    CHECK(CompareFileTime(&a, &b) == 0);
+    CHECK(Exists(Join(s, L"한글 파일.txt")));
+    CHECK(CountTempParts(d) == 0);
+}
+
+static void TestCopyTree() {
+    wprintf(L"[폴더 통째 복사]\n");
+    auto s = Fresh(L"ct_src"), d = Fresh(L"ct_dst");
+    MkDir(Join(s, L"A")); MkDir(Join(s, L"A\\B")); MkDir(Join(s, L"A\\빈 폴더"));
+    WriteFile(Join(s, L"A\\1.txt"), "1");
+    WriteFile(Join(s, L"A\\B\\2.txt"), std::string(300000, 'x'));
+    AutoHost h;
+    auto r = RunOp(ops::Kind::Copy, {Join(s, L"A")}, d, h);
+    CHECK(r.failures.empty());
+    CHECK(ReadAll(Join(d, L"A\\1.txt")) == "1");
+    CHECK(ReadAll(Join(d, L"A\\B\\2.txt")).size() == 300000);
+    CHECK(Exists(Join(d, L"A\\빈 폴더")));
+    CHECK(CountTempParts(d) == 0);
+}
+
+static void TestCopySameFolder() {
+    wprintf(L"[같은 폴더에 복사 → 사본]\n");
+    auto s = Fresh(L"cs");
+    WriteFile(Join(s, L"a.txt"), "a");
+    AutoHost h;
+    auto r = RunOp(ops::Kind::Copy, {Join(s, L"a.txt")}, s, h);
+    CHECK(r.failures.empty());
+    CHECK(ReadAll(Join(s, L"a (2).txt")) == "a");
+    CHECK(ReadAll(Join(s, L"a.txt")) == "a");
+}
+
+static void TestIntoSelf() {
+    wprintf(L"[자기 하위 폴더로 복사·이동 차단]\n");
+    auto s = Fresh(L"self");
+    MkDir(Join(s, L"P")); MkDir(Join(s, L"P\\C"));
+    WriteFile(Join(s, L"P\\f.txt"), "f");
+    AutoHost h;
+    auto r1 = RunOp(ops::Kind::Copy, {Join(s, L"P")}, Join(s, L"P\\C"), h);
+    CHECK(!r1.fatal.empty());
+    auto r2 = RunOp(ops::Kind::Move, {Join(s, L"P")}, Join(s, L"P\\C"), h);
+    CHECK(!r2.fatal.empty());
+    CHECK(ReadAll(Join(s, L"P\\f.txt")) == "f");
+}
+
+static void TestConflicts() {
+    wprintf(L"[같은 이름 처리: 건너뛰기·덮어쓰기·이름 바꾸기·새 파일만]\n");
+    auto s = Fresh(L"cc_src"), d = Fresh(L"cc_dst");
+    WriteFile(Join(s, L"x.txt"), "new");
+    WriteFile(Join(d, L"x.txt"), "old");
+    {
+        AutoHost h; h.conflict = ops::ConflictAction::Skip;
+        auto r = RunOp(ops::Kind::Copy, {Join(s, L"x.txt")}, d, h);
+        CHECK(h.conflicts == 1);
+        CHECK(r.skipped == 1);
+        CHECK(ReadAll(Join(d, L"x.txt")) == "old");
+    }
+    {
+        AutoHost h; h.conflict = ops::ConflictAction::Rename;
+        RunOp(ops::Kind::Copy, {Join(s, L"x.txt")}, d, h);
+        CHECK(ReadAll(Join(d, L"x.txt")) == "old");
+        CHECK(ReadAll(Join(d, L"x (2).txt")) == "new");
+    }
+    {
+        SetMTime(Join(s, L"x.txt"), 10); // 원본이 더 오래됨
+        AutoHost h; h.conflict = ops::ConflictAction::OverwriteIfNewer;
+        auto r = RunOp(ops::Kind::Copy, {Join(s, L"x.txt")}, d, h);
+        CHECK(r.skipped == 1);
+        CHECK(ReadAll(Join(d, L"x.txt")) == "old");
+    }
+    {
+        // 읽기 전용 대상 덮어쓰기
+        SetFileAttributesW(LongPath(Join(d, L"x.txt")).c_str(), FILE_ATTRIBUTE_READONLY);
+        AutoHost h; h.conflict = ops::ConflictAction::Overwrite;
+        auto r = RunOp(ops::Kind::Copy, {Join(s, L"x.txt")}, d, h);
+        CHECK(r.failures.empty());
+        CHECK(ReadAll(Join(d, L"x.txt")) == "new");
+    }
+    CHECK(CountTempParts(d) == 0);
+}
+
+static void TestMoveSameVolume() {
+    wprintf(L"[같은 드라이브 이동]\n");
+    auto s = Fresh(L"mv_src"), d = Fresh(L"mv_dst");
+    MkDir(Join(s, L"F"));
+    WriteFile(Join(s, L"F\\a.txt"), "a");
+    WriteFile(Join(s, L"b.txt"), "b");
+    SetFileAttributesW(LongPath(Join(s, L"b.txt")).c_str(), FILE_ATTRIBUTE_READONLY);
+    AutoHost h;
+    auto r = RunOp(ops::Kind::Move, {Join(s, L"F"), Join(s, L"b.txt")}, d, h);
+    CHECK(r.failures.empty());
+    CHECK(!Exists(Join(s, L"F")));
+    CHECK(!Exists(Join(s, L"b.txt")));
+    CHECK(ReadAll(Join(d, L"F\\a.txt")) == "a");
+    CHECK(ReadAll(Join(d, L"b.txt")) == "b");
+}
+
+static void TestMoveMergeKeepsSkipped() {
+    wprintf(L"[이동 중 건너뛴 파일은 원본에 남음]\n");
+    auto s = Fresh(L"mm_src"), d = Fresh(L"mm_dst");
+    MkDir(Join(s, L"F")); MkDir(Join(d, L"F"));
+    WriteFile(Join(s, L"F\\keep.txt"), "src");
+    WriteFile(Join(s, L"F\\go.txt"), "go");
+    WriteFile(Join(d, L"F\\keep.txt"), "dst");
+    AutoHost h;
+    // 폴더는 합치고, 파일 충돌은 건너뛰기
+    struct H2 : AutoHost {
+        ops::ConflictAnswer OnConflict(const ops::ConflictInfo& c) override {
+            ++conflicts;
+            return {c.srcIsDir ? ops::ConflictAction::Merge : ops::ConflictAction::Skip, false};
+        }
+    } h2;
+    auto r = RunOp(ops::Kind::Move, {Join(s, L"F")}, d, h2);
+    CHECK(ReadAll(Join(d, L"F\\go.txt")) == "go");
+    CHECK(!Exists(Join(s, L"F\\go.txt")));
+    CHECK(ReadAll(Join(s, L"F\\keep.txt")) == "src");   // 원본 보존
+    CHECK(ReadAll(Join(d, L"F\\keep.txt")) == "dst");   // 대상 보존
+    CHECK(Exists(Join(s, L"F")));                        // 원본 폴더 남음
+    (void)r; (void)h;
+}
+
+static bool MakeJunction(const std::wstring& link, const std::wstring& target) {
+    std::wstring cmd = L"cmd.exe /c mklink /J \"" + link + L"\" \"" + target + L"\" >nul 2>nul";
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return false;
+    WaitForSingleObject(pi.hProcess, 10000);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
+    DWORD a = GetFileAttributesW(link.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+static void TestDeleteJunctionSafe() {
+    wprintf(L"[링크 폴더 삭제 시 원본 내용 보호]\n");
+    auto s = Fresh(L"jn");
+    MkDir(Join(s, L"real"));
+    WriteFile(Join(s, L"real\\중요.txt"), "important");
+    MkDir(Join(s, L"del"));
+    if (!MakeJunction(Join(s, L"del\\link"), Join(s, L"real"))) {
+        wprintf(L"  (정션을 만들 수 없는 환경이라 건너뜀)\n");
+        return;
+    }
+    AutoHost h;
+    auto r = RunOp(ops::Kind::Delete, {Join(s, L"del")}, L"", h);
+    CHECK(r.failures.empty());
+    CHECK(!Exists(Join(s, L"del")));
+    CHECK(ReadAll(Join(s, L"real\\중요.txt")) == "important");
+}
+
+static void TestLockedFile() {
+    wprintf(L"[사용 중 파일: 실패 보고, 임시 파일 없음]\n");
+    auto s = Fresh(L"lk_src"), d = Fresh(L"lk_dst");
+    WriteFile(Join(s, L"locked.txt"), "x");
+    WriteFile(Join(s, L"ok.txt"), "y");
+    HANDLE h0 = CreateFileW(LongPath(Join(s, L"locked.txt")).c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
+    AutoHost h; h.onError = ops::ErrorAction::Skip;
+    auto r = RunOp(ops::Kind::Move, {Join(s, L"locked.txt"), Join(s, L"ok.txt")}, d, h);
+    // 같은 드라이브 이동은 잠긴 파일이라도 이름 변경이 될 수 있어 복사로 확인
+    auto r2 = RunOp(ops::Kind::Copy, {Join(s, L"locked.txt")}, Fresh(L"lk_dst2"), h);
+    CloseHandle(h0);
+    CHECK(r2.failures.size() == 1);
+    CHECK(h.errors >= 1);
+    CHECK(CountTempParts(Join(g_root, L"lk_dst2")) == 0);
+    CHECK(ReadAll(Join(d, L"ok.txt")) == "y");
+    (void)r;
+}
+
+static void TestCancel() {
+    wprintf(L"[중간 취소: 반쪽 파일이 남지 않음]\n");
+    auto s = Fresh(L"cn_src"), d = Fresh(L"cn_dst");
+    WriteFile(Join(s, L"big.bin"), std::string(64 * 1024 * 1024, 'z'));
+    AutoHost h; h.cancelAfterProgress = 3;
+    auto r = RunOp(ops::Kind::Copy, {Join(s, L"big.bin")}, d, h);
+    CHECK(r.aborted);
+    CHECK(!Exists(Join(d, L"big.bin")) || ReadAll(Join(d, L"big.bin")).size() == 64u * 1024 * 1024);
+    CHECK(CountTempParts(d) == 0);
+    CHECK(Exists(Join(s, L"big.bin")));
+}
+
+static void TestLongPath() {
+    wprintf(L"[260자 넘는 경로]\n");
+    auto s = Fresh(L"lp_src"), d = Fresh(L"lp_dst");
+    std::wstring deep = s;
+    for (int i = 0; i < 12; ++i) { deep = Join(deep, L"아주긴폴더이름_" + std::wstring(20, L'가' + i)); MkDir(deep); }
+    WriteFile(Join(deep, L"끝.txt"), "deep");
+    CHECK(deep.size() > 260);
+    AutoHost h;
+    std::wstring top = Join(s, L"아주긴폴더이름_" + std::wstring(20, L'가'));
+    auto r = RunOp(ops::Kind::Copy, {top}, d, h);
+    CHECK(r.failures.empty());
+    std::wstring rel = deep.substr(s.size());
+    CHECK(ReadAll(d + rel + L"\\끝.txt") == "deep");
+}
+
+static void TestCrossVolumeMove() {
+    wprintf(L"[다른 드라이브 이동: 복사 → 확인 → 원본 삭제]\n");
+    wchar_t other[] = L"D:\\";
+    if (util::SameVolume(g_root, other) || GetDriveTypeW(other) != DRIVE_FIXED) {
+        wprintf(L"  (다른 고정 드라이브가 없어 건너뜀)\n");
+        return;
+    }
+    std::wstring d = L"D:\\fe_test_xvol";
+    RmTree(d); MkDir(d);
+    auto s = Fresh(L"xv_src");
+    MkDir(Join(s, L"F"));
+    WriteFile(Join(s, L"F\\a.txt"), "a");
+    WriteFile(Join(s, L"F\\b.txt"), "b");
+    AutoHost h;
+    auto r = RunOp(ops::Kind::Move, {Join(s, L"F")}, d, h);
+    CHECK(r.failures.empty());
+    CHECK(ReadAll(Join(d, L"F\\a.txt")) == "a");
+    CHECK(!Exists(Join(s, L"F")));
+    CHECK(CountTempParts(d) == 0);
+    RmTree(d);
+}
+
+int wmain() {
+    SetConsoleOutputCP(CP_UTF8);
+#ifdef _MSC_VER
+    _setmode(_fileno(stdout), _O_U8TEXT);
+#endif
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    g_root = util::Normalize(Join(tmp, L"fe_tests"));
+    RmTree(g_root);
+    MkDir(g_root);
+    wprintf(L"시험 폴더: %ls\n", g_root.c_str());
+
+    TestNames();
+    TestCopyFile();
+    TestCopyTree();
+    TestCopySameFolder();
+    TestIntoSelf();
+    TestConflicts();
+    TestMoveSameVolume();
+    TestMoveMergeKeepsSkipped();
+    TestDeleteJunctionSafe();
+    TestLockedFile();
+    TestCancel();
+    TestLongPath();
+    TestCrossVolumeMove();
+
+    RmTree(g_root);
+    wprintf(L"\n결과: 통과 %d, 실패 %d\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

@@ -1,0 +1,477 @@
+#include "shell.h"
+#include "util.h"
+#include <map>
+#include <shobjidl.h>
+#include <commoncontrols.h>
+
+namespace shell {
+
+// ── 아이콘 ──
+HIMAGELIST SmallImageList(bool large) {
+    static HIMAGELIST small = nullptr, big = nullptr;
+    HIMAGELIST& h = large ? big : small;
+    if (!h) {
+        SHFILEINFOW sfi{};
+        h = (HIMAGELIST)SHGetFileInfoW(L"x.txt", FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
+                                       SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES | (large ? SHGFI_LARGEICON : SHGFI_SMALLICON));
+    }
+    return h;
+}
+
+int GenericIconIndex(const std::wstring& name, bool isDir) {
+    static std::map<std::wstring, int> cache;
+    std::wstring key = isDir ? L"<dir>" : util::Lower(util::Extension(name));
+    auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    SHFILEINFOW sfi{};
+    std::wstring probe = isDir ? L"folder" : (L"x." + key);
+    SHGetFileInfoW(probe.c_str(), isDir ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
+                   SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES | SHGFI_SMALLICON);
+    cache[key] = sfi.iIcon;
+    return sfi.iIcon;
+}
+
+int ExactIconIndex(const std::wstring& fullPath) {
+    SHFILEINFOW sfi{};
+    if (SHGetFileInfoW(fullPath.c_str(), 0, &sfi, sizeof(sfi), SHGFI_SYSICONINDEX | SHGFI_SMALLICON)) return sfi.iIcon;
+    return -1;
+}
+
+bool NeedsExactIcon(const std::wstring& name, bool isDir, bool isDrive) {
+    if (isDrive) return true;
+    if (isDir) return false;
+    static const wchar_t* exts[] = {L"exe", L"lnk", L"ico", L"cur", L"ani", L"url", L"msc", L"scr", L"cpl", L"appref-ms", L"website"};
+    std::wstring e = util::Lower(util::Extension(name));
+    for (auto x : exts) if (e == x) return true;
+    return false;
+}
+
+HICON IconFromIndex(int index, bool large) {
+    if (index < 0) return nullptr;
+    return ImageList_GetIcon(SmallImageList(large), index, ILD_TRANSPARENT);
+}
+
+IconLoader::IconLoader() { th_ = std::thread([this] { Loop(); }); }
+IconLoader::~IconLoader() {
+    { std::lock_guard<std::mutex> g(mu_); quit_ = true; q_.clear(); }
+    cv_.notify_all();
+    if (th_.joinable()) th_.join();
+}
+void IconLoader::Request(HWND hwnd, uint64_t gen, std::vector<std::pair<size_t, std::wstring>> items) {
+    if (items.empty()) return;
+    { std::lock_guard<std::mutex> g(mu_); q_.push_back({hwnd, gen, std::move(items)}); }
+    cv_.notify_one();
+}
+void IconLoader::Cancel() {
+    std::lock_guard<std::mutex> g(mu_);
+    q_.clear();
+}
+void IconLoader::Loop() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    for (;;) {
+        Job job;
+        {
+            std::unique_lock<std::mutex> lk(mu_);
+            cv_.wait(lk, [&] { return quit_ || !q_.empty(); });
+            if (quit_) break;
+            job = std::move(q_.front());
+            q_.pop_front();
+        }
+        auto* out = new std::vector<IconResult>();
+        ULONGLONG last = GetTickCount64();
+        for (auto& it : job.items) {
+            {
+                std::lock_guard<std::mutex> g(mu_);
+                if (quit_) break;
+            }
+            int idx = ExactIconIndex(it.second);
+            if (idx >= 0) out->push_back({it.first, idx});
+            if (GetTickCount64() - last > 80 && !out->empty()) {
+                if (!PostMessageW(job.hwnd, WM_APP_ICONSREADY, (WPARAM)job.gen, (LPARAM)out)) delete out;
+                out = new std::vector<IconResult>();
+                last = GetTickCount64();
+            }
+        }
+        if (!out->empty()) { if (!PostMessageW(job.hwnd, WM_APP_ICONSREADY, (WPARAM)job.gen, (LPARAM)out)) delete out; }
+        else delete out;
+    }
+    CoUninitialize();
+}
+
+// ── PIDL 묶음 ──
+struct Items {
+    Com<IShellFolder> parent;
+    std::vector<PIDLIST_ABSOLUTE> abs;
+    std::vector<PCUITEMID_CHILD> kids;
+    ~Items() { for (auto p : abs) CoTaskMemFree(p); }
+    bool Init(const std::vector<std::wstring>& paths) {
+        for (auto& p : paths) {
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (FAILED(SHParseDisplayName(util::Normalize(p).c_str(), nullptr, &pidl, 0, nullptr)) || !pidl) return false;
+            abs.push_back(pidl);
+            PCUITEMID_CHILD child = nullptr;
+            Com<IShellFolder> par;
+            if (FAILED(SHBindToParent(pidl, IID_IShellFolder, par.PutVoid(), &child))) return false;
+            if (!parent) parent = par;
+            kids.push_back(child);
+        }
+        return !kids.empty();
+    }
+};
+
+// ── 실행 ──
+void Open(HWND owner, const std::wstring& path) {
+    SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.fMask = SEE_MASK_ASYNCOK | SEE_MASK_FLAG_LOG_USAGE;
+    sei.hwnd = owner;
+    sei.lpFile = path.c_str();
+    std::wstring dir = util::Parent(path);
+    sei.lpDirectory = dir.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    ShellExecuteExW(&sei);
+}
+
+void ShowProperties(HWND owner, const std::vector<std::wstring>& paths) {
+    if (paths.size() == 1) { SHObjectProperties(owner, SHOP_FILEPATH, paths[0].c_str(), nullptr); return; }
+    Items it;
+    if (!it.Init(paths)) return;
+    Com<IDataObject> obj;
+    if (SUCCEEDED(it.parent->GetUIObjectOf(owner, (UINT)it.kids.size(), it.kids.data(), IID_IDataObject, nullptr, obj.PutVoid())))
+        SHMultiFileProperties(obj.Get(), 0);
+}
+
+std::wstring ResolveLinkToFolder(const std::wstring& lnk) {
+    Com<IShellLinkW> sl;
+    if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, sl.PutVoid()))) return L"";
+    Com<IPersistFile> pf;
+    if (FAILED(sl.As(pf)) || FAILED(pf->Load(lnk.c_str(), STGM_READ))) return L"";
+    wchar_t target[MAX_PATH * 4] = {};
+    WIN32_FIND_DATAW fd{};
+    if (FAILED(sl->GetPath(target, MAX_PATH * 4, &fd, SLGP_RAWPATH))) return L"";
+    std::wstring t = util::ExpandEnv(target);
+    DWORD a = GetFileAttributesW(t.c_str());
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return t;
+    return L"";
+}
+
+// ── 우클릭 메뉴 ──
+static IContextMenu2* g_cm2 = nullptr;
+static IContextMenu3* g_cm3 = nullptr;
+
+bool HandleMenuMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT* result) {
+    if (g_cm3) {
+        LRESULT r = 0;
+        if (SUCCEEDED(g_cm3->HandleMenuMsg2(msg, wp, lp, &r))) { if (result) *result = r; return true; }
+    } else if (g_cm2) {
+        if (SUCCEEDED(g_cm2->HandleMenuMsg(msg, wp, lp))) { if (result) *result = 0; return true; }
+    }
+    return false;
+}
+
+static std::wstring VerbOf(IContextMenu* cm, UINT cmd) {
+    wchar_t buf[256] = {};
+    if (FAILED(cm->GetCommandString(cmd, GCS_VERBW, nullptr, (LPSTR)buf, 256))) return L"";
+    return util::Lower(buf);
+}
+
+constexpr UINT kFirst = 100, kLast = 0x7FFF;
+constexpr UINT kOurNewTab = 1;
+
+static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool singleFolder, bool background, const std::wstring& folder) {
+    HMENU menu = CreatePopupMenu();
+    UINT flags = CMF_NORMAL | CMF_CANRENAME | (extended ? CMF_EXTENDEDVERBS : 0);
+    if (!background && singleFolder) {
+        AppendMenuW(menu, MF_STRING, kOurNewTab, L"새 탭으로 열기");
+        AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
+    UINT pos = GetMenuItemCount(menu);
+    if (FAILED(cm->QueryContextMenu(menu, pos, kFirst, kLast, flags))) { DestroyMenu(menu); return Ctx::None; }
+    Com<IContextMenu2> c2; Com<IContextMenu3> c3;
+    cm->QueryInterface(IID_IContextMenu3, c3.PutVoid());
+    cm->QueryInterface(IID_IContextMenu2, c2.PutVoid());
+    g_cm3 = c3.Get(); g_cm2 = c2.Get();
+    UINT cmd = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, owner, nullptr);
+    g_cm3 = nullptr; g_cm2 = nullptr;
+    Ctx result = Ctx::None;
+    if (cmd == kOurNewTab) result = Ctx::OpenNewTab;
+    else if (cmd >= kFirst) {
+        std::wstring verb = VerbOf(cm, cmd - kFirst);
+        if (verb == L"rename") result = Ctx::Rename;
+        else if (verb == L"delete") result = Ctx::Delete;
+        else if (verb == L"cut") result = Ctx::Cut;
+        else if (verb == L"copy") result = Ctx::Copy;
+        else if (verb == L"paste" && background) result = Ctx::Paste;
+        else if (verb == L"newfolder") result = Ctx::NewFolder;
+        else if (!background && singleFolder && (verb == L"open" || verb == L"explore" || verb == L"opennewwindow"))
+            result = (verb == L"opennewwindow") ? Ctx::OpenNewTab : Ctx::Open;
+        else {
+            CMINVOKECOMMANDINFOEX ici{};
+            ici.cbSize = sizeof(ici);
+            ici.fMask = CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE | (GetKeyState(VK_CONTROL) < 0 ? CMIC_MASK_CONTROL_DOWN : 0) |
+                        (GetKeyState(VK_SHIFT) < 0 ? CMIC_MASK_SHIFT_DOWN : 0);
+            ici.hwnd = owner;
+            ici.lpVerb = MAKEINTRESOURCEA(cmd - kFirst);
+            ici.lpVerbW = MAKEINTRESOURCEW(cmd - kFirst);
+            ici.lpDirectoryW = folder.empty() ? nullptr : folder.c_str();
+            ici.nShow = SW_SHOWNORMAL;
+            ici.ptInvoke = pt;
+            cm->InvokeCommand((LPCMINVOKECOMMANDINFO)&ici);
+            result = Ctx::Handled;
+        }
+    }
+    DestroyMenu(menu);
+    return result;
+}
+
+Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT pt, bool extended, bool singleFolder) {
+    Items it;
+    if (!it.Init(paths)) return Ctx::None;
+    Com<IContextMenu> cm;
+    if (FAILED(it.parent->GetUIObjectOf(owner, (UINT)it.kids.size(), it.kids.data(), IID_IContextMenu, nullptr, cm.PutVoid())))
+        return Ctx::None;
+    return RunMenu(owner, cm.Get(), pt, extended, singleFolder, false, util::Parent(paths[0]));
+}
+
+static Com<IShellFolder> FolderOf(const std::wstring& folder) {
+    Com<IShellFolder> sf;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(SHParseDisplayName(util::Normalize(folder).c_str(), nullptr, &pidl, 0, nullptr)) && pidl) {
+        SHBindToObject(nullptr, pidl, nullptr, IID_IShellFolder, sf.PutVoid());
+        CoTaskMemFree(pidl);
+    }
+    return sf;
+}
+
+Ctx BackgroundMenu(HWND owner, const std::wstring& folder, POINT pt, bool extended) {
+    Com<IShellFolder> sf = FolderOf(folder);
+    if (!sf) return Ctx::None;
+    Com<IContextMenu> cm;
+    if (FAILED(sf->CreateViewObject(owner, IID_IContextMenu, cm.PutVoid()))) return Ctx::None;
+    return RunMenu(owner, cm.Get(), pt, extended, false, true, folder);
+}
+
+bool InvokeFolderVerb(HWND owner, const std::wstring& folder, const char* verb) {
+    Com<IShellFolder> sf = FolderOf(folder);
+    if (!sf) return false;
+    Com<IContextMenu> cm;
+    if (FAILED(sf->CreateViewObject(owner, IID_IContextMenu, cm.PutVoid()))) return false;
+    HMENU menu = CreatePopupMenu();
+    cm->QueryContextMenu(menu, 0, kFirst, kLast, CMF_NORMAL);
+    CMINVOKECOMMANDINFO ici{sizeof(ici)};
+    ici.hwnd = owner;
+    ici.lpVerb = verb;
+    ici.nShow = SW_SHOWNORMAL;
+    HRESULT hr = cm->InvokeCommand(&ici);
+    DestroyMenu(menu);
+    return SUCCEEDED(hr);
+}
+
+// ── 데이터 객체·클립보드 ──
+Com<IDataObject> DataObjectFor(HWND owner, const std::vector<std::wstring>& paths) {
+    Com<IDataObject> obj;
+    Items it;
+    if (!it.Init(paths)) return obj;
+    it.parent->GetUIObjectOf(owner, (UINT)it.kids.size(), it.kids.data(), IID_IDataObject, nullptr, obj.PutVoid());
+    return obj;
+}
+
+static CLIPFORMAT CfPreferred() { static CLIPFORMAT cf = (CLIPFORMAT)RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT); return cf; }
+
+static void SetDword(IDataObject* obj, CLIPFORMAT cf, DWORD v) {
+    FORMATETC fe{cf, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM sm{};
+    sm.tymed = TYMED_HGLOBAL;
+    sm.hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (!sm.hGlobal) return;
+    *(DWORD*)GlobalLock(sm.hGlobal) = v;
+    GlobalUnlock(sm.hGlobal);
+    if (FAILED(obj->SetData(&fe, &sm, TRUE))) ReleaseStgMedium(&sm);
+}
+
+static bool g_lastWasCut = false;
+
+bool SetClipboardFiles(HWND owner, const std::vector<std::wstring>& paths, bool cut) {
+    Com<IDataObject> obj = DataObjectFor(owner, paths);
+    if (!obj) return false;
+    SetDword(obj.Get(), CfPreferred(), cut ? DROPEFFECT_MOVE : (DROPEFFECT_COPY | DROPEFFECT_LINK));
+    if (FAILED(OleSetClipboard(obj.Get()))) return false;
+    OleFlushClipboard();
+    g_lastWasCut = cut;
+    return true;
+}
+
+std::vector<std::wstring> FilesFromDataObject(IDataObject* obj) {
+    std::vector<std::wstring> out;
+    if (!obj) return out;
+    FORMATETC fe{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM sm{};
+    if (FAILED(obj->GetData(&fe, &sm))) return out;
+    HDROP hd = (HDROP)GlobalLock(sm.hGlobal);
+    if (hd) {
+        UINT n = DragQueryFileW(hd, 0xFFFFFFFF, nullptr, 0);
+        for (UINT i = 0; i < n; ++i) {
+            UINT len = DragQueryFileW(hd, i, nullptr, 0);
+            std::wstring s(len, L'\0');
+            DragQueryFileW(hd, i, s.data(), len + 1);
+            out.push_back(s);
+        }
+        GlobalUnlock(sm.hGlobal);
+    }
+    ReleaseStgMedium(&sm);
+    return out;
+}
+
+DWORD PreferredEffect(IDataObject* obj) {
+    FORMATETC fe{CfPreferred(), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM sm{};
+    if (FAILED(obj->GetData(&fe, &sm))) return DROPEFFECT_COPY;
+    DWORD v = DROPEFFECT_COPY;
+    if (void* p = GlobalLock(sm.hGlobal)) { v = *(DWORD*)p; GlobalUnlock(sm.hGlobal); }
+    ReleaseStgMedium(&sm);
+    return v;
+}
+
+bool ClipboardFiles(std::vector<std::wstring>& paths, bool& isMove) {
+    Com<IDataObject> obj;
+    if (FAILED(OleGetClipboard(obj.Put())) || !obj) return false;
+    paths = FilesFromDataObject(obj.Get());
+    isMove = (PreferredEffect(obj.Get()) & DROPEFFECT_MOVE) != 0;
+    return !paths.empty();
+}
+
+bool HasClipboardFiles() { return IsClipboardFormatAvailable(CF_HDROP) != 0; }
+
+void ClearClipboardIfCut() {
+    if (g_lastWasCut) { OleSetClipboard(nullptr); g_lastWasCut = false; }
+    else {
+        // 다른 프로그램에서 잘라낸 것이라도 붙여넣은 뒤에는 비움 (탐색기와 같은 동작)
+        if (OpenClipboard(nullptr)) { EmptyClipboard(); CloseClipboard(); }
+    }
+}
+
+// ── 끌기 ──
+DWORD DoDrag(HWND owner, const std::vector<std::wstring>& paths) {
+    Com<IDataObject> obj = DataObjectFor(owner, paths);
+    if (!obj) return DROPEFFECT_NONE;
+    DWORD eff = DROPEFFECT_NONE;
+    SHDoDragDrop(owner, obj.Get(), nullptr, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &eff);
+    return eff;
+}
+
+// ── 끌어 놓기 받기 ──
+DropTarget::DropTarget(HWND hwnd, Callbacks cb) : hwnd_(hwnd), cb_(std::move(cb)) {
+    CoCreateInstance(CLSID_DragDropHelper, nullptr, CLSCTX_INPROC_SERVER, IID_IDropTargetHelper, helper_.PutVoid());
+}
+
+HRESULT DropTarget::QueryInterface(REFIID riid, void** ppv) {
+    if (riid == IID_IUnknown || riid == IID_IDropTarget) { *ppv = static_cast<IDropTarget*>(this); AddRef(); return S_OK; }
+    *ppv = nullptr;
+    return E_NOINTERFACE;
+}
+
+DWORD DropTarget::Effect(DWORD keys, POINTL pt, DWORD allowed) {
+    POINT p{pt.x, pt.y};
+    std::wstring target = cb_.targetAt ? cb_.targetAt(p) : L"";
+    if (target.empty()) return DROPEFFECT_NONE;
+    // 자기 자신 위에 놓는 것 막기
+    for (auto& f : files_) {
+        if (util::PathEquals(f, target)) return DROPEFFECT_NONE;
+    }
+    DWORD eff;
+    if ((keys & MK_CONTROL) && (keys & MK_SHIFT)) eff = DROPEFFECT_LINK;
+    else if (keys & MK_CONTROL) eff = DROPEFFECT_COPY;
+    else if (keys & MK_SHIFT) eff = DROPEFFECT_MOVE;
+    else if (keys & MK_ALT) eff = DROPEFFECT_LINK;
+    else {
+        bool same = !files_.empty() && util::SameVolume(files_[0], target);
+        eff = same ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
+    }
+    if (!(allowed & eff)) eff = (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : (allowed & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
+    if (cb_.hover) cb_.hover(p, true);
+    return eff;
+}
+
+HRESULT DropTarget::DragEnter(IDataObject* obj, DWORD keys, POINTL pt, DWORD* eff) {
+    obj_ = Com<IDataObject>(obj);
+    if (obj) obj->AddRef();
+    files_ = FilesFromDataObject(obj);
+    lastKeys_ = keys;
+    POINT p{pt.x, pt.y};
+    if (helper_) helper_->DragEnter(hwnd_, obj, &p, *eff);
+    if (files_.empty()) {
+        // 파일이 아닌 데이터: 현재 폴더의 셸 놓기 대상에 맡김
+        shellTarget_.Reset();
+        std::wstring folder = cb_.currentFolder ? cb_.currentFolder() : L"";
+        if (!folder.empty()) {
+            Com<IShellFolder> sf;
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (SUCCEEDED(SHParseDisplayName(folder.c_str(), nullptr, &pidl, 0, nullptr)) && pidl) {
+                SHBindToObject(nullptr, pidl, nullptr, IID_IShellFolder, sf.PutVoid());
+                CoTaskMemFree(pidl);
+            }
+            if (sf) sf->CreateViewObject(hwnd_, IID_IDropTarget, shellTarget_.PutVoid());
+        }
+        if (shellTarget_) return shellTarget_->DragEnter(obj, keys, pt, eff);
+        *eff = DROPEFFECT_NONE;
+        return S_OK;
+    }
+    *eff = Effect(keys, pt, *eff);
+    return S_OK;
+}
+
+HRESULT DropTarget::DragOver(DWORD keys, POINTL pt, DWORD* eff) {
+    lastKeys_ = keys;
+    POINT p{pt.x, pt.y};
+    if (helper_) helper_->DragOver(&p, *eff);
+    if (shellTarget_) return shellTarget_->DragOver(keys, pt, eff);
+    *eff = files_.empty() ? DROPEFFECT_NONE : Effect(keys, pt, *eff);
+    return S_OK;
+}
+
+HRESULT DropTarget::DragLeave() {
+    if (helper_) helper_->DragLeave();
+    if (shellTarget_) { shellTarget_->DragLeave(); shellTarget_.Reset(); }
+    if (cb_.hover) cb_.hover({0, 0}, false);
+    obj_.Reset();
+    files_.clear();
+    return S_OK;
+}
+
+HRESULT DropTarget::Drop(IDataObject* obj, DWORD keys, POINTL pt, DWORD* eff) {
+    POINT p{pt.x, pt.y};
+    if (helper_) helper_->Drop(obj, &p, *eff);
+    if (cb_.hover) cb_.hover({0, 0}, false);
+    if (shellTarget_) {
+        HRESULT hr = shellTarget_->Drop(obj, keys, pt, eff);
+        shellTarget_.Reset();
+        return hr;
+    }
+    DWORD allowed = *eff;
+    DWORD e = files_.empty() ? DROPEFFECT_NONE : Effect(lastKeys_, pt, allowed);
+    std::wstring target = cb_.targetAt ? cb_.targetAt(p) : L"";
+    // 오른쪽 버튼으로 끌었으면 메뉴로 묻기
+    if (e != DROPEFFECT_NONE && (lastKeys_ & MK_RBUTTON)) {
+        HMENU m = CreatePopupMenu();
+        AppendMenuW(m, MF_STRING | ((allowed & DROPEFFECT_COPY) ? 0 : MF_GRAYED), 1, L"여기에 복사(&C)");
+        AppendMenuW(m, MF_STRING | ((allowed & DROPEFFECT_MOVE) ? 0 : MF_GRAYED), 2, L"여기로 이동(&M)");
+        AppendMenuW(m, MF_STRING | ((allowed & DROPEFFECT_LINK) ? 0 : MF_GRAYED), 3, L"여기에 바로 가기 만들기(&S)");
+        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(m, MF_STRING, 4, L"취소");
+        SetMenuDefaultItem(m, e == DROPEFFECT_MOVE ? 2 : 1, FALSE);
+        UINT c = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd_, nullptr);
+        DestroyMenu(m);
+        e = c == 1 ? DROPEFFECT_COPY : c == 2 ? DROPEFFECT_MOVE : c == 3 ? DROPEFFECT_LINK : DROPEFFECT_NONE;
+    }
+    *eff = e;
+    if (e != DROPEFFECT_NONE && !target.empty() && cb_.drop) {
+        auto files = files_;
+        cb_.drop(files, target, e);
+        // 이동은 우리가 직접 처리하므로 원본 쪽 프로그램이 지우지 않도록 '복사'로 알림
+        if (e == DROPEFFECT_MOVE) *eff = DROPEFFECT_NONE;
+    }
+    obj_.Reset();
+    files_.clear();
+    return S_OK;
+}
+
+} // namespace shell

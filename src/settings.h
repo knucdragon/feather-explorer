@@ -1,0 +1,35 @@
+// 설정 — %APPDATA%\FeatherExplorer\settings.ini (UTF-16)
+#pragma once
+#include "common.h"
+
+struct PaneSettings {
+    std::vector<std::wstring> tabs;
+    int activeTab = 0;
+    int viewMode = 0;   // 0 여러 열 목록, 1 자세히
+    int sortKey = 0;    // 0 이름 1 확장자 2 크기 3 날짜 4 속성
+    bool sortDesc = false;
+};
+
+struct Settings {
+    // 창
+    int x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 1280, h = 800;
+    bool maximized = false;
+    bool dual = true;
+    float split = 0.5f;
+    int activePane = 0;
+    PaneSettings pane[2];
+    // 표시
+    bool showHidden = false;
+    // 동작
+    bool confirmMove = true;          // 끌어 놓아 이동할 때 확인
+    bool winEHook = false;            // Win+E 대체
+    UINT hotkeyMods = MOD_CONTROL | MOD_ALT;
+    UINT hotkeyVk = 'E';
+    bool trayTipShown = false;
+
+    void Load();
+    void Save() const;
+    static std::wstring Dir();
+};
+
+Settings& Cfg();

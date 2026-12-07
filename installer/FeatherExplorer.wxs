@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 깃털 탐색기 설치 파일 (사용자별 설치, 관리자 권한 불필요) -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="깃털 탐색기" Manufacturer="깃털x" Version="$(var.Version)"
+           UpgradeCode="6F2B7C1E-4A3D-4E8B-9C21-FE0A11E7C0DE" Scope="perUser" Language="1042" Codepage="949">
+    <SummaryInformation Description="깃털 탐색기 설치" Manufacturer="깃털x" Codepage="949" />
+    <MajorUpgrade DowngradeErrorMessage="더 새로운 깃털 탐색기가 이미 설치되어 있습니다." Schedule="afterInstallInitialize" />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon" SourceFile="$(var.SrcDir)\res\app.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsDir" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="FeatherExplorer">
+          <Directory Id="FontsDir" Name="fonts" />
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <ComponentGroup Id="AppFiles">
+      <Component Id="MainExe" Directory="INSTALLFOLDER" Guid="3C1A6F0B-5B7D-4C55-A1E2-0F2E5B9D7A11">
+        <File Id="MainExeFile" Source="$(var.BinDir)\FeatherExplorer.exe" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\FeatherExplorer" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RemoveFolder Id="RmInstall" Directory="INSTALLFOLDER" On="uninstall" />
+      </Component>
+      <Component Id="Fonts" Directory="FontsDir" Guid="9B2E4D61-0C7A-4F3B-8E15-6A7C2D9E4B22">
+        <File Id="PtRegular" Source="$(var.SrcDir)\fonts\Pretendard-Regular.otf" KeyPath="no" />
+        <File Id="PtMedium" Source="$(var.SrcDir)\fonts\Pretendard-Medium.otf" KeyPath="no" />
+        <File Id="PtSemiBold" Source="$(var.SrcDir)\fonts\Pretendard-SemiBold.otf" KeyPath="no" />
+        <File Id="PtLicense" Source="$(var.SrcDir)\fonts\Pretendard-LICENSE.txt" KeyPath="no" />
+        <RegistryValue Root="HKCU" Key="Software\FeatherExplorer" Name="Fonts" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RmFonts" Directory="FontsDir" On="uninstall" />
+      </Component>
+      <Component Id="StartMenu" Directory="ProgramMenuFolder" Guid="E4F0A2B3-7D19-4C6E-B5A8-1D3F7E9C2A33">
+        <Shortcut Id="StartMenuShortcut" Name="깃털 탐색기" Description="탭·두 창 파일 탐색기"
+                  Target="[INSTALLFOLDER]FeatherExplorer.exe" WorkingDirectory="INSTALLFOLDER" Icon="AppIcon" />
+        <RegistryValue Root="HKCU" Key="Software\FeatherExplorer" Name="StartMenu" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+      <!-- 로그인할 때 트레이에 미리 띄워 두어 단축키로 즉시 열리게 함 -->
+      <Component Id="AutoStart" Directory="INSTALLFOLDER" Guid="1A7D3E5C-9B2F-4D81-A6C4-7E0B2F5D9C44">
+        <RegistryValue Root="HKCU" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="FeatherExplorer" Type="string"
+                       Value="&quot;[INSTALLFOLDER]FeatherExplorer.exe&quot; /tray" KeyPath="yes" />
+      </Component>
+      <Component Id="ProgramsDirCleanup" Directory="ProgramsDir" Guid="5D8C1B7A-2E4F-4A93-B0C6-3F9E7A1D5B55">
+        <RegistryValue Root="HKCU" Key="Software\FeatherExplorer" Name="ProgramsDir" Type="integer" Value="1" KeyPath="yes" />
+        <RemoveFolder Id="RmPrograms" Directory="ProgramsDir" On="uninstall" />
+      </Component>
+    </ComponentGroup>
+
+    <Feature Id="Main" Title="깃털 탐색기" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+
+    <!-- 제거할 때 Win+E 연결을 원래대로 되돌리고 떠 있는 프로그램을 닫음 (업그레이드 때는 연결 유지) -->
+    <CustomAction Id="UnhookWinE" FileRef="MainExeFile" ExeCommand="/unhook" Execute="immediate" Return="ignore" />
+    <CustomAction Id="QuitRunning" FileRef="MainExeFile" ExeCommand="/quit" Execute="immediate" Return="ignore" />
+    <CustomAction Id="LaunchApp" FileRef="MainExeFile" ExeCommand="/show" Execute="immediate" Return="asyncNoWait" />
+    <InstallExecuteSequence>
+      <Custom Action="UnhookWinE" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
+      <Custom Action="QuitRunning" Before="RemoveFiles" Condition="REMOVE=&quot;ALL&quot; AND UPGRADINGPRODUCTCODE" />
+      <Custom Action="LaunchApp" After="InstallFinalize" Condition="NOT REMOVE" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>
