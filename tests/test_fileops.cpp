@@ -18,10 +18,16 @@ struct AutoHost : ops::Host {
     ops::ErrorAction onError = ops::ErrorAction::Skip;
     int conflicts = 0, errors = 0, progressCalls = 0;
     int cancelAfterProgress = -1;
+    int cancelAfterChecks = -1;   // 엔진이 취소 여부를 이 횟수만큼 물으면 취소 (복사 도중 확실히 끊기)
+    int checks = 0;
     ops::ConflictAnswer OnConflict(const ops::ConflictInfo&) override { ++conflicts; return {conflict, applyAll}; }
     ops::ErrorAction OnError(const std::wstring&, DWORD, const std::wstring&) override { ++errors; return onError; }
     void OnProgress(const ops::Progress&) override { ++progressCalls; }
-    bool Cancelled() override { return cancelAfterProgress >= 0 && progressCalls >= cancelAfterProgress; }
+    bool Cancelled() override {
+        ++checks;
+        if (cancelAfterChecks >= 0 && checks >= cancelAfterChecks) return true;
+        return cancelAfterProgress >= 0 && progressCalls >= cancelAfterProgress;
+    }
 };
 
 static std::wstring g_root;
@@ -292,11 +298,11 @@ static void TestLockedFile() {
 static void TestCancel() {
     wprintf(L"[중간 취소: 반쪽 파일이 남지 않음]\n");
     auto s = Fresh(L"cn_src"), d = Fresh(L"cn_dst");
-    WriteFile(Join(s, L"big.bin"), std::string(64 * 1024 * 1024, 'z'));
-    AutoHost h; h.cancelAfterProgress = 3;
+    WriteFile(Join(s, L"big.bin"), std::string(128 * 1024 * 1024, 'z'));
+    AutoHost h; h.cancelAfterChecks = 12; // 파일 복사 시작 뒤 몇 조각 지나서 취소
     auto r = RunOp(ops::Kind::Copy, {Join(s, L"big.bin")}, d, h);
     CHECK(r.aborted);
-    CHECK(!Exists(Join(d, L"big.bin")) || ReadAll(Join(d, L"big.bin")).size() == 64u * 1024 * 1024);
+    CHECK(!Exists(Join(d, L"big.bin")));    // 중간에 끊긴 파일은 정식 이름으로 남지 않음
     CHECK(CountTempParts(d) == 0);
     CHECK(Exists(Join(s, L"big.bin")));
 }
