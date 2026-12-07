@@ -8,8 +8,8 @@ namespace shell {
 
 // ── 아이콘 ──
 HIMAGELIST SmallImageList(bool large) {
-    static HIMAGELIST small = nullptr, big = nullptr;
-    HIMAGELIST& h = large ? big : small;
+    static HIMAGELIST imlSmall = nullptr, imlLarge = nullptr; // 'small'은 윈도 헤더의 매크로라 다른 이름 사용
+    HIMAGELIST& h = large ? imlLarge : imlSmall;
     if (!h) {
         SHFILEINFOW sfi{};
         h = (HIMAGELIST)SHGetFileInfoW(L"x.txt", FILE_ATTRIBUTE_NORMAL, &sfi, sizeof(sfi),
