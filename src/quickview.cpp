@@ -1180,6 +1180,11 @@ void QuickView::PaintText(const D2D1_RECT_F& r) {
     if (!layout_ || std::fabs(layoutW_ - tw) > 0.5f) {
         layout_.Reset();
         DW()->CreateTextLayout(data_->text.c_str(), (UINT32)data_->text.size(), fmt, tw, 1e7f, layout_.Put());
+        // 글꼴 형식은 한 줄 가운데 정렬이라, 긴 글은 위에서부터 놓이게 바꿈
+        if (layout_) {
+            layout_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            layout_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
         layoutW_ = tw;
         DWRITE_TEXT_METRICS m{};
         if (layout_ && SUCCEEDED(layout_->GetMetrics(&m))) layoutH_ = m.height;
