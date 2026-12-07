@@ -196,7 +196,7 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
         bool pc = !at || IsDrivesPath(at->path);
         bool on[4] = {qv_ && qv_->IsOpen(), false, false, !pc && at && Cfg().IsFavorite(at->path)};
         bool dim[4] = {false, false, undo_.empty(), pc};
-        const wchar_t* em[4] = {L"1F440", L"26A1", L"21A9", L"2B50"};
+        const wchar_t* em[4] = {L"1F3DE", L"26A1", L"21A9", L"2B50"};
         for (int i = 0; i < 4; ++i) {
             D2D1_RECT_F r = StatusBtnRect(i);
             if (on[i]) FillRound(r, 7, c.accentSoft);
@@ -875,7 +875,7 @@ void MainWindow::ToggleQuickView() {
     if (qv_ && qv_->IsOpen()) { qv_->Close(); return; }
     Pane& p = Active();
     TabState* t = p.Active();
-    if (!t || t->focus < 0 || t->focus >= (int)t->items.size()) { Toast(L"1F440", L"미리볼 파일을 먼저 고름"); return; }
+    if (!t || t->focus < 0 || t->focus >= (int)t->items.size()) { Toast(L"1F3DE", L"미리볼 파일을 먼저 고름"); return; }
     if (!qv_) qv_ = std::make_unique<qv::QuickView>(this);
     qv_->Show(hwnd_, p.List().FullPath(t->focus), t->items[t->focus].isDir());
 }
