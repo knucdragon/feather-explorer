@@ -1,4 +1,5 @@
 #include "gfx.h"
+#include <cmath>
 #include "util.h"
 #include <dwmapi.h>
 #include <uxtheme.h>
@@ -439,6 +440,33 @@ void D2DWindow::TextTop(const std::wstring& s, IDWriteTextFormat* fmt, const D2D
     dc_->DrawTextLayout({r.left, r.top}, lay.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     dc_->PopAxisAlignedClip();
 }
+void D2DWindow::Arc(float cx, float cy, float r, float startDeg, float sweepDeg, UINT32 rgb, float w) {
+    if (sweepDeg <= 0) return;
+    brush_->SetColor(Col(rgb));
+    const float k = 3.14159265f / 180.f;
+    float a0 = startDeg * k, a1 = (startDeg + sweepDeg) * k;
+    Com<ID2D1PathGeometry> g;
+    Com<ID2D1GeometrySink> sk;
+    if (SUCCEEDED(D2D()->CreatePathGeometry(g.Put())) && SUCCEEDED(g->Open(sk.Put()))) {
+        sk->BeginFigure(D2D1::Point2F(cx + r * std::cos(a0), cy + r * std::sin(a0)), D2D1_FIGURE_BEGIN_HOLLOW);
+        D2D1_ARC_SEGMENT seg{D2D1::Point2F(cx + r * std::cos(a1), cy + r * std::sin(a1)), D2D1::SizeF(r, r), 0.f,
+                             D2D1_SWEEP_DIRECTION_CLOCKWISE, sweepDeg > 180 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL};
+        sk->AddArc(seg);
+        sk->EndFigure(D2D1_FIGURE_END_OPEN);
+        if (SUCCEEDED(sk->Close())) {
+            Com<ID2D1StrokeStyle> st;
+            D2D()->CreateStrokeStyle(D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+                                                                 D2D1_LINE_JOIN_ROUND), nullptr, 0, st.Put());
+            dc_->DrawGeometry(g.Get(), brush_.Get(), w, st.Get());
+        }
+    }
+}
+
+void D2DWindow::Circle(float cx, float cy, float r, UINT32 rgb, float w) {
+    brush_->SetColor(Col(rgb));
+    dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush_.Get(), w);
+}
+
 void D2DWindow::Chevron(float cx, float cy, float s, int dir, UINT32 rgb, float w) {
     brush_->SetColor(Col(rgb));
     D2D1_POINT_2F a, b, c;

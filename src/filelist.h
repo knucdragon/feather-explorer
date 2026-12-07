@@ -76,6 +76,7 @@ public:
     void ApplyIcons(uint64_t gen, std::vector<shell::IconResult>* r);
     void SetDropHighlight(int index) { if (dropHi_ != index) { dropHi_ = index; Invalidate(); } }
     int HitTest(float xDip, float yDip, bool* onEmpty = nullptr) const;
+    void SetSort(int key, bool desc);   // 0 이름 1 확장자 2 크기 3 날짜 4 속성 (포커스 항목은 그대로 따라감)
 
 protected:
     void OnPaint(ID2D1DeviceContext* dc) override;

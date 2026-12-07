@@ -4,8 +4,9 @@
 #include "opsui.h"
 #include "quickview.h"
 #include "quickmenu.h"
+#include "navpane.h"
 
-class MainWindow : public gfx::D2DWindow, public PaneHost, public qv::QuickViewHost {
+class MainWindow : public gfx::D2DWindow, public PaneHost, public qv::QuickViewHost, public NavHost {
 public:
     MainWindow();
     ~MainWindow() override;
@@ -21,7 +22,16 @@ public:
     void PaneActivated(Pane* p) override;
     void PaneChanged(Pane* p) override;
     HWND MainHwnd() override { return hwnd_; }
-    void ShowAppMenu(POINT screenPt) override;
+    void ShowAppMenu(POINT screenPt, bool above = true) override;
+    void PaneCommand(Pane*, int cmd, POINT anchor) override;
+    void PaneCommandState(Pane*, int cmd, bool& enabled, bool& on) override;
+    void PaneCommandHint(Pane*, int cmd) override;
+    // NavHost (탐색 창)
+    void NavOpen(const std::wstring& path, int how) override;
+    std::wstring NavCurrentPath() override;
+    void NavDrop(const std::vector<std::wstring>& files, const std::wstring& target, DWORD effect) override;
+    void NavMenu(const std::wstring& path, bool favorite, POINT screenPt) override;
+    void NavResized() override;
     void ListActivated(FileList*) override;
     void ListOpen(FileList*, int index) override;
     void ListOpenNewTab(FileList*, int index) override;
@@ -52,7 +62,14 @@ private:
     float CapW() const { return 46.f; }
     D2D1_RECT_F CapBtn(int i) const;   // 0 최소화 1 최대화 2 닫기
     D2D1_RECT_F SplitterRect() const;
-    D2D1_RECT_F MenuBtnRect() const;
+    D2D1_RECT_F MenuBtnRect() const;   // 간결형에만 (탐색기형은 명령 줄의 ⋯)
+    bool Explorer() const { return Cfg().layout == 0; }
+    void SetLayout(int layout);        // 0 탐색기형, 1 간결형
+    void ToggleNav();
+    void BarsChanged();                // 명령 줄·탐색 창 다시 그리기 (선택·되돌리기·미리보기·클립보드가 바뀌면)
+    void ShowSortMenu(POINT pt);
+    void ShowViewMenu(POINT pt);
+    std::wstring CommandHint(int cmd);
     LRESULT HitTest(LPARAM lp);
     void SetActive(int i);
     void UpdateTitle();
@@ -83,8 +100,9 @@ private:
     // 상태 줄에 잠깐 띄우는 알림. undoable이면 알림을 눌러 바로 되돌림
     void Toast(const wchar_t* emoji, const std::wstring& text, bool undoable = false, UINT ms = 4500);
     void ShowNewFeatureTip();
-    // 상태 줄 단추: 0 미리보기 1 퀵메뉴 2 되돌리기 3 즐겨찾기
+    // 상태 줄 단추: 간결형 0 미리보기 1 퀵메뉴 2 되돌리기 3 즐겨찾기 / 탐색기형 4 자세히 5 여러 열 목록(오른쪽 끝)
     D2D1_RECT_F StatusBtnRect(int i) const;
+    bool StatusBtnVisible(int i) const { return Explorer() ? i >= 4 : i < 4; }
     std::wstring StatusBtnHint(int i);
     // 되돌리기 (Ctrl+Z): 이름 바꾸기·새 폴더·복사·이동·휴지통으로 보내기
     struct UndoAction {
@@ -134,6 +152,8 @@ private:
     bool toastUndo_ = false, hoverToast_ = false;
     D2D1_RECT_F toastRect_{};
     int hoverStatus_ = -1;
+    std::wstring cmdHint_;                // 명령 줄 단추 설명 (상태 줄 오른쪽)
+    std::unique_ptr<NavPane> nav_;
     std::vector<UndoAction> undo_;
     bool shotMode_ = false;
     std::unique_ptr<qv::QuickView> qv_;   // 화면 그림 만들 때는 설정을 저장하지 않음

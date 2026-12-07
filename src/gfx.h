@@ -93,6 +93,9 @@ protected:
                  DWRITE_TEXT_ALIGNMENT align = DWRITE_TEXT_ALIGNMENT_LEADING);
     void Chevron(float cx, float cy, float size, int dir, UINT32 rgb, float w = 1.4f); // dir 0→ 1↓ 2← 3↑
     void Cross(float cx, float cy, float size, UINT32 rgb, float w = 1.4f);
+    // 원호 (각도: 0 = 오른쪽, 시계 방향으로 늘어남) — 새로 고침 같은 선 아이콘용
+    void Arc(float cx, float cy, float r, float startDeg, float sweepDeg, UINT32 rgb, float w = 1.4f);
+    void Circle(float cx, float cy, float r, UINT32 rgb, float w = 1.4f);
     void Check(float cx, float cy, float size, UINT32 rgb, float w = 1.6f);
     // 토스페이스 아이콘 (code 예: L"1F4C1") — 실행 파일에 넣은 원본 SVG를 그대로 그림
     void Emoji(const wchar_t* code, const D2D1_RECT_F& r, float alpha = 1.f);

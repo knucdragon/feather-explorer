@@ -4,6 +4,7 @@
 #include "integration.h"
 #include <cmath>
 #include <map>
+#include <dbt.h>
 
 using namespace gfx;
 
@@ -52,6 +53,7 @@ MainWindow::MainWindow() {
 }
 
 MainWindow::~MainWindow() {
+    if (hwnd_) RemoveClipboardFormatListener(hwnd_);
     RemoveTray();
     if (ipc_) DestroyWindow(ipc_);
     g_main = nullptr;
@@ -74,6 +76,10 @@ bool MainWindow::Create(bool startHidden) {
     ops_.Init(hwnd_);
     SetFavoriteFolders(s.favorites);
     for (auto& p : panes_) if (!p->Create(hwnd_)) return false;
+    nav_ = std::make_unique<NavPane>(this);
+    if (!nav_->Create(hwnd_)) return false;
+    nav_->Reload();
+    AddClipboardFormatListener(hwnd_);   // 붙여넣기 단추를 클립보드에 맞춰 켜고 끔
     for (int i = 0; i < 2; ++i) panes_[i]->LoadFrom(s.pane[i]);
     active_ = s.dual ? s.activePane : 0;
 
@@ -108,6 +114,7 @@ void MainWindow::ApplyTheme() {
     SetDark(mode == 0 ? SystemPrefersDark() : mode == 2);
     ApplyFrame(hwnd_);
     for (auto& p : panes_) p->ThemeChanged();
+    if (nav_) nav_->ThemeChanged();
     ops_.ThemeChanged();
     if (qv_) qv_->ThemeChanged();
     RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
@@ -127,32 +134,74 @@ D2D1_RECT_F MainWindow::SplitterRect() const {
 }
 
 D2D1_RECT_F MainWindow::MenuBtnRect() const {
+    if (Explorer()) return D2D1::RectF(-100, -100, -100, -100);   // 탐색기형: 명령 줄의 ⋯가 대신함
     float H = ClientH();
     return D2D1::RectF(4, H - StatusH() + 3, 34, H - 3);
 }
 
+// 탐색기형: [탭 · 주소 + 검색 · 명령 줄] 아래에 [탐색 창 | 목록], 맨 아래 상태 줄 (윈도 11 탐색기와 같은 큰 배치)
+// 간결형: 탭 · 주소 · 목록만 (목록을 가장 넓게)
 void MainWindow::LayoutChildren() {
     if (!hwnd_) return;
     RECT rc;
     GetClientRect(hwnd_, &rc);
     int W = rc.right, H = rc.bottom - PxI(StatusH());
     int cap = PxI(CapW() * 3);
+    int sx = W, sw = 0;
     if (Cfg().dual) {
         D2D1_RECT_F sp = SplitterRect();
-        int sx = PxI(sp.left), sw = PxI(5);
-        panes_[0]->Layout(0, 0, sx, H, 0);
+        sx = PxI(sp.left);
+        sw = PxI(5);
+    }
+    // 탐색 창: 붙는 쪽 목록이 너무 좁아지면 감춤
+    int navPx = 0;
+    if (Explorer() && Cfg().showNav) {
+        navPx = PxI((float)Cfg().navW);
+        if (sx - navPx < PxI(260)) navPx = 0;
+    }
+    if (Cfg().dual) {
+        panes_[0]->Layout(0, 0, sx, H, 0, navPx);
         panes_[1]->Layout(sx + sw, 0, W - sx - sw, H, cap);
         panes_[0]->Show(true);
         panes_[1]->Show(true);
     } else {
         Pane& a = *panes_[active_];
         Pane& b = *panes_[1 - active_];
-        a.Layout(0, 0, W, H, cap);
+        a.Layout(0, 0, W, H, cap, navPx);
         a.Show(true);
         b.Show(false);
     }
+    if (nav_) {
+        if (navPx > 0) {
+            float sc = DpiScale(hwnd_);
+            int head = (int)(38 * sc) * 2 + (int)(40 * sc);   // Pane::Layout과 같은 셈
+            nav_->Move(0, head, navPx, std::max(0, H - head));
+            ShowWindow(nav_->hwnd(), SW_SHOWNA);
+        } else ShowWindow(nav_->hwnd(), SW_HIDE);
+    }
     if (qv_) qv_->Redock();
     Invalidate();
+}
+
+void MainWindow::SetLayout(int layout) {
+    if (Cfg().layout == layout) return;
+    Cfg().layout = layout;
+    for (auto& p : panes_) { p->Address().Invalidate(); p->Commands().Invalidate(); }
+    LayoutChildren();
+    BarsChanged();
+    Toast(layout == 0 ? L"1F5C2" : L"1FAB6",
+          layout == 0 ? L"탐색기형 배치 · 왼쪽 탐색 창·검색 상자·명령 줄" : L"간결형 배치 · 목록을 가장 넓게 · 기능은 상태 줄 단추와 단축키로");
+}
+
+void MainWindow::ToggleNav() {
+    if (!Explorer()) { SetLayout(0); if (Cfg().showNav) return; }
+    Cfg().showNav = !Cfg().showNav;
+    LayoutChildren();
+}
+
+void MainWindow::BarsChanged() {
+    for (auto& p : panes_) p->Commands().Invalidate();
+    if (nav_) nav_->Invalidate();
 }
 
 void MainWindow::OnPaint(ID2D1DeviceContext*) {
@@ -188,10 +237,37 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
     Fill(D2D1::RectF(0, top, W, H), c.bgBar);
     LineH(0, W, top + 0.5f, c.line);
     D2D1_RECT_F mb = MenuBtnRect();
-    if (hoverMenu_) FillRound(mb, 7, c.hoverStrong);
-    for (int i = 0; i < 3; ++i) LineH(mb.left + 9, mb.right - 9, (mb.top + mb.bottom) / 2 - 5 + i * 5, c.text2, 1.5f);
-    // 자주 쓰는 기능 단추 (화면을 줄이지 않도록 상태 줄 안에) — 마우스를 올리면 오른쪽에 설명
-    {
+    if (!Explorer()) {
+        if (hoverMenu_) FillRound(mb, 7, c.hoverStrong);
+        for (int i = 0; i < 3; ++i) LineH(mb.left + 9, mb.right - 9, (mb.top + mb.bottom) / 2 - 5 + i * 5, c.text2, 1.5f);
+    } else {
+        // 탐색기형: 오른쪽 끝 보기 단추 (자세히 · 여러 열 목록) — 윈도 탐색기와 같은 자리
+        TabState* at = Active().Active();
+        for (int i = 4; i < 6; ++i) {
+            D2D1_RECT_F r = StatusBtnRect(i);
+            bool on = at && at->viewMode == (i == 4 ? 1 : 0);
+            if (on) FillRound(r, 6, c.accentSoft);
+            else if (hoverStatus_ == i) FillRound(r, 6, c.hoverStrong);
+            UINT32 g = on ? c.accent : c.text2;
+            float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+            if (i == 4) {
+                for (int k = 0; k < 3; ++k) {
+                    float ly = cy - 4.5f + k * 4.5f;
+                    Fill(D2D1::RectF(cx - 7, ly - 1, cx - 4.5f, ly + 1.5f), g);
+                    LineH(cx - 3, cx + 7, ly + 0.25f, g, 1.4f);
+                }
+            } else {
+                for (int col = 0; col < 2; ++col)
+                    for (int k = 0; k < 3; ++k) {
+                        float lx = cx - 7 + col * 7.5f, ly = cy - 4.5f + k * 4.5f;
+                        Fill(D2D1::RectF(lx, ly - 1, lx + 2, ly + 1.5f), g);
+                        LineH(lx + 3, lx + 6, ly + 0.25f, g, 1.4f);
+                    }
+            }
+        }
+    }
+    // 자주 쓰는 기능 단추 (간결형: 화면을 줄이지 않도록 상태 줄 안에) — 마우스를 올리면 오른쪽에 설명
+    if (!Explorer()) {
         TabState* at = Active().Active();
         bool pc = !at || IsDrivesPath(at->path);
         bool on[4] = {qv_ && qv_->IsOpen(), false, false, !pc && at && Cfg().IsFavorite(at->path)};
@@ -246,26 +322,27 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
         }
     }
     if (ops_.Busy()) right = L"작업 진행 중    " + right;
-    float leftX = StatusBtnRect(3).right + 10;
+    float leftX = Explorer() ? 12.f : StatusBtnRect(3).right + 10;
+    float R = Explorer() ? StatusBtnRect(4).left - 10 : W - 12;   // 오른쪽 글의 끝 (탐색기형은 보기 단추 앞)
     float leftEnd = W * 0.62f;
     toastRect_ = {};
-    if (hoverStatus_ >= 0) {
+    std::wstring hint = hoverStatus_ >= 0 ? StatusBtnHint(hoverStatus_) : cmdHint_;
+    if (!hint.empty()) {
         // 단추 설명
-        std::wstring hint = StatusBtnHint(hoverStatus_);
         float tw = MeasureText(fStatus_.Get(), hint) + 12;
-        leftEnd = std::min(leftEnd, W - 12 - tw - 12);
-        Text(hint, fStatus_.Get(), D2D1::RectF(std::max(leftX, W - 12 - tw), top, W - 12, H), c.text, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        leftEnd = std::min(leftEnd, R - tw - 12);
+        Text(hint, fStatus_.Get(), D2D1::RectF(std::max(leftX, R - tw), top, R, H), c.text, DWRITE_TEXT_ALIGNMENT_TRAILING);
     } else if (!toastText_.empty() && GetTickCount64() - toastAt_ < toastMs_) {
         // 방금 끝난 일 알림 (몇 초 뒤 사라짐) — 되돌릴 수 있으면 눌러서 바로 되돌림
         float tw = MeasureText(fStatusB_.Get(), toastText_) + 30;
-        float x0 = std::max(std::max(leftX + 120, W * 0.3f), W - 12 - tw);   // 알림은 잠깐이므로 왼쪽 글보다 먼저 자리를 줌
-        toastRect_ = D2D1::RectF(x0 - 8, top + 4, W - 6, H - 4);
+        float x0 = std::max(std::max(leftX + 120, W * 0.3f), R - tw);   // 알림은 잠깐이므로 왼쪽 글보다 먼저 자리를 줌
+        toastRect_ = D2D1::RectF(x0 - 8, top + 4, R + 6, H - 4);
         FillRound(toastRect_, 7, toastUndo_ && hoverToast_ ? c.select : c.accentSoft);
         Emoji(toastEmoji_, D2D1::RectF(x0, top + 6.5f, x0 + 15, top + 21.5f));
-        Text(toastText_, fStatusB_.Get(), D2D1::RectF(x0 + 22, top, W - 12, H), c.accent);
+        Text(toastText_, fStatusB_.Get(), D2D1::RectF(x0 + 22, top, R, H), c.accent);
         leftEnd = std::min(leftEnd, x0 - 16);
     } else {
-        Text(right, fStatus_.Get(), D2D1::RectF(W * 0.5f, top, W - 12, H), c.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
+        Text(right, fStatus_.Get(), D2D1::RectF(W * 0.5f, top, R, H), c.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
     Text(left, fStatus_.Get(), D2D1::RectF(leftX, top, std::max(leftX, leftEnd), H), c.text2);
 }
@@ -275,6 +352,7 @@ void MainWindow::SetActive(int i) {
     bool changed = active_ != i;
     active_ = i;
     if (changed && qv_) qv_->Redock();   // 미리보기는 늘 반대편 창 자리에
+    BarsChanged();
     for (auto& p : panes_) { p->Tabs().Invalidate(); p->List().Invalidate(); }
     UpdateTitle();
     Invalidate();
@@ -293,10 +371,14 @@ Pane* MainWindow::PaneOf(FileList* l) {
 
 // ── PaneHost ──
 void MainWindow::PaneActivated(Pane* p) { if (p->Id() != active_) { SetActive(p->Id()); UpdateQuickView(); } }
-void MainWindow::PaneChanged(Pane* p) { if (p->Id() == active_) { UpdateTitle(); UpdateQuickView(); } Invalidate(); }
+void MainWindow::PaneChanged(Pane* p) { if (p->Id() == active_) { UpdateTitle(); UpdateQuickView(); } Invalidate(); BarsChanged(); }
 void MainWindow::ListActivated(FileList* l) { PaneActivated(PaneOf(l)); }
 bool MainWindow::ListIsActive(FileList* l) { return &Active().List() == l; }
-void MainWindow::ListSelectionChanged(FileList* l) { if (&Active().List() == l) UpdateQuickView(); Invalidate(); }
+void MainWindow::ListSelectionChanged(FileList* l) {
+    if (&Active().List() == l) UpdateQuickView();
+    Invalidate();
+    PaneOf(l)->Commands().Invalidate();
+}
 
 std::vector<std::wstring> MainWindow::SelectedPaths(Pane& p) {
     std::vector<std::wstring> v;
@@ -675,6 +757,7 @@ void MainWindow::SetView(int mode) {
     t->viewMode = mode;
     t->top = 0;
     Active().List().OnItemsChanged();
+    Invalidate();
 }
 
 void MainWindow::ToggleDual() {
@@ -721,15 +804,17 @@ void MainWindow::Toast(const wchar_t* emoji, const std::wstring& text, bool undo
 }
 
 void MainWindow::ShowNewFeatureTip() {
-    if (Cfg().tipVersion >= 2 || shotMode_) return;
-    Cfg().tipVersion = 2;
-    Toast(L"2728", L"새 기능 · Space 미리보기 · Shift 퀵메뉴 · Ctrl+Z 되돌리기", false, 12000);
+    if (Cfg().tipVersion >= 3 || shotMode_) return;
+    // 처음 설치: 미리보기 안내 / 업데이트: 배치가 윈도 탐색기처럼 바뀐 것과 되돌리는 곳
+    if (Cfg().fresh) Toast(L"2728", L"Space 미리보기 · Shift 퀵메뉴 · Ctrl+Z 되돌리기", false, 12000);
+    else Toast(L"2728", L"윈도 탐색기와 같은 배치로 바뀜 · 보기 ▾ → 간결형으로 되돌릴 수 있음", false, 12000);
+    Cfg().tipVersion = 3;
     Cfg().Save();
 }
 
 D2D1_RECT_F MainWindow::StatusBtnRect(int i) const {
-    float H = ClientH();
-    float x = 38 + i * 30.f;
+    float W = ClientW(), H = ClientH();
+    float x = i < 4 ? 38 + i * 30.f : W - 8 - (6 - i) * 30.f;
     return D2D1::RectF(x, H - StatusH() + 3, x + 28, H - 3);
 }
 
@@ -743,8 +828,161 @@ std::wstring MainWindow::StatusBtnHint(int i) {
     case 3:
         if (pc) return L"즐겨찾기는 폴더를 연 뒤 추가 · 내 PC에서 Delete로 빼기";
         return Cfg().IsFavorite(t->path) ? L"즐겨찾기에서 빼기 · Ctrl+D" : L"이 폴더를 즐겨찾기에 추가 (내 PC 맨 위) · Ctrl+D";
+    case 4: return L"자세히 · Ctrl+Shift+6";
+    case 5: return L"여러 열 목록 · Ctrl+Shift+5";
     }
     return L"";
+}
+
+// ── 명령 줄 (탐색기형) ──
+std::wstring MainWindow::CommandHint(int cmd) {
+    switch (cmd) {
+    case kCmdNewFolder: return L"새 폴더 만들기 · Ctrl+Shift+N";
+    case kCmdCut: return L"잘라내기 · Ctrl+X";
+    case kCmdCopy: return L"복사 · Ctrl+C";
+    case kCmdPaste: return L"붙여넣기 · Ctrl+V";
+    case kCmdRename: return L"이름 바꾸기 · F2";
+    case kCmdDelete: return L"휴지통으로 · Delete (Shift+Delete는 영구 삭제)";
+    case kCmdSort: return L"정렬 기준 바꾸기 (열 머리글을 눌러도 됨)";
+    case kCmdView: return L"보기 방식 · 숨김 파일 · 두 창 보기 · 화면 배치";
+    case kCmdUndo: return undo_.empty() ? L"되돌릴 작업 없음 · Ctrl+Z" : L"되돌리기: " + undo_.back().Label() + L" · Ctrl+Z";
+    case kCmdQuick: return L"퀵메뉴: PDF·그림·압축 바로 작업 · 미리보기 중 Shift";
+    case kCmdMore: return L"더 보기: 새 탭·즐겨찾기·테마·윈도 연동";
+    case kCmdPreview: return qv_ && qv_->IsOpen() ? L"미리보기 닫기 · Space" : L"미리보기 · Space (방향키로 다음 파일)";
+    }
+    return L"";
+}
+
+void MainWindow::PaneCommandHint(Pane*, int cmd) {
+    std::wstring h = cmd == kCmdNone ? L"" : CommandHint(cmd);
+    if (h != cmdHint_) { cmdHint_ = h; Invalidate(); }
+}
+
+void MainWindow::PaneCommandState(Pane* p, int cmd, bool& enabled, bool& on) {
+    TabState* t = p->Active();
+    bool pc = !t || IsDrivesPath(t->path);
+    enabled = true;
+    on = false;
+    switch (cmd) {
+    case kCmdNewFolder: enabled = !pc; break;
+    case kCmdCut: case kCmdCopy: case kCmdRename: case kCmdDelete: enabled = !pc && p->List().SelectedCount() > 0; break;
+    case kCmdPaste: enabled = !pc && CountClipboardFormats() > 0; break;
+    case kCmdSort: enabled = !pc; break;
+    case kCmdUndo: enabled = !undo_.empty(); break;
+    case kCmdQuick: enabled = !pc && !p->List().TargetIndexes().empty(); break;
+    case kCmdPreview:
+        on = qv_ && qv_->IsOpen() && p == &Active();
+        enabled = on || (t && t->focus >= 0 && t->focus < (int)t->items.size());
+        break;
+    default: break;
+    }
+}
+
+void MainWindow::PaneCommand(Pane* p, int cmd, POINT anchor) {
+    PaneActivated(p);
+    FileList& L = p->List();
+    switch (cmd) {
+    case kCmdNewFolder: NewFolder(); break;
+    case kCmdCut: ClipboardPut(true); break;
+    case kCmdCopy: ClipboardPut(false); break;
+    case kCmdPaste: Paste(); break;
+    case kCmdRename: { auto v = L.SelectedIndexes(); if (!v.empty()) L.BeginRename(v.front()); break; }
+    case kCmdDelete: DeleteSelected(false); break;
+    case kCmdSort: ShowSortMenu(anchor); break;
+    case kCmdView: ShowViewMenu(anchor); break;
+    case kCmdUndo: Undo(); break;
+    case kCmdQuick: ShowQuickMenu(anchor, {}, false); break;
+    case kCmdMore: ShowAppMenu(anchor, false); break;
+    case kCmdPreview: ToggleQuickView(); break;
+    default: break;
+    }
+    if (!L.Renaming()) SetFocus(L.hwnd());
+    BarsChanged();
+}
+
+void MainWindow::ShowSortMenu(POINT pt) {
+    TabState* t = Active().Active();
+    if (!t) return;
+    std::vector<ui::MenuItem> v;
+    auto radio = [&](int id, const wchar_t* text, bool on) {
+        ui::MenuItem m; m.id = id; m.text = text; m.kind = ui::ItemKind::Radio; m.checked = on; v.push_back(m);
+    };
+    v.push_back(ui::MenuItem::Head(L"정렬 기준"));
+    const wchar_t* keys[] = {L"이름", L"확장자", L"크기", L"수정한 날짜", L"속성"};
+    for (int k = 0; k < 5; ++k) radio(1 + k, keys[k], t->sortKey == k);
+    v.push_back(ui::MenuItem::Sep());
+    radio(10, L"오름차순 (가 → 하, 작은 것부터)", !t->sortDesc);
+    radio(11, L"내림차순 (하 → 가, 큰 것·새것부터)", t->sortDesc);
+    int cmd = ui::PopupMenu(hwnd_, pt, v);
+    if (cmd >= 1 && cmd <= 5) Active().List().SetSort(cmd - 1, cmd - 1 == 2 || cmd - 1 == 3);   // 크기·날짜는 큰 것·새것부터
+    else if (cmd == 10 || cmd == 11) Active().List().SetSort(t->sortKey, cmd == 11);
+}
+
+void MainWindow::ShowViewMenu(POINT pt) {
+    TabState* t = Active().Active();
+    std::vector<ui::MenuItem> v;
+    auto radio = [&](int id, const wchar_t* text, bool on, const wchar_t* hint = L"") {
+        ui::MenuItem m; m.id = id; m.text = text; m.hint = hint; m.kind = ui::ItemKind::Radio; m.checked = on; v.push_back(m);
+    };
+    auto toggle = [&](int id, const wchar_t* emoji, const wchar_t* text, bool on, const wchar_t* hint = L"") {
+        ui::MenuItem m; m.id = id; m.emoji = emoji; m.text = text; m.hint = hint; m.kind = ui::ItemKind::Toggle; m.checked = on; v.push_back(m);
+    };
+    v.push_back(ui::MenuItem::Head(L"보기"));
+    radio(11, L"자세히", t && t->viewMode == 1, L"Ctrl+Shift+6");
+    radio(10, L"여러 열 목록", t && t->viewMode == 0, L"Ctrl+Shift+5");
+    v.push_back(ui::MenuItem::Sep());
+    toggle(12, L"1F440", L"숨김 파일 보기", Cfg().showHidden, L"Ctrl+H");
+    toggle(13, L"1FA9F", L"두 창 보기", Cfg().dual, L"Alt+F2");
+    toggle(14, L"1F5C2", L"탐색 창", Explorer() && Cfg().showNav);
+    v.push_back(ui::MenuItem::Sep());
+    v.push_back(ui::MenuItem::Head(L"화면 배치"));
+    radio(15, L"탐색기형 (탐색 창·검색·명령 줄)", Explorer());
+    radio(16, L"간결형 (목록을 가장 넓게)", !Explorer());
+    RunAppMenuCommand(ui::PopupMenu(hwnd_, pt, v));
+}
+
+// ── 탐색 창 ──
+std::wstring MainWindow::NavCurrentPath() { return Active().Path(); }
+
+void MainWindow::NavOpen(const std::wstring& path, int how) {
+    if (how == 2 && Cfg().dual) {
+        Other().Navigate(path);
+        SetActive(Other().Id());
+    } else if (how == 1) Active().NewTab(path);
+    else Active().Navigate(path);
+    SetFocus(Active().List().hwnd());
+    BarsChanged();
+}
+
+void MainWindow::NavDrop(const std::vector<std::wstring>& files, const std::wstring& target, DWORD effect) {
+    ListDrop(&Active().List(), files, target, effect);
+}
+
+void MainWindow::NavResized() { LayoutChildren(); }
+
+void MainWindow::NavMenu(const std::wstring& path, bool favorite, POINT pt) {
+    bool pc = IsDrivesPath(path), root = !pc && util::IsDriveRoot(path);
+    std::vector<ui::MenuItem> v;
+    auto item = [&](int id, const wchar_t* emoji, const std::wstring& text, const wchar_t* hint = L"") {
+        ui::MenuItem m; m.id = id; m.emoji = emoji; m.text = text; m.hint = hint; v.push_back(m);
+    };
+    item(1, L"1F4C2", L"열기");
+    item(2, L"1F5C2", L"새 탭에서 열기", L"가운데 단추");
+    if (Cfg().dual) item(3, L"1FA9F", L"반대편 창에서 열기");
+    if (!pc && !root) {
+        v.push_back(ui::MenuItem::Sep());
+        item(4, L"2B50", favorite || Cfg().IsFavorite(path) ? L"즐겨찾기에서 빼기" : L"즐겨찾기에 추가");
+    }
+    if (!pc) item(5, L"2139", L"속성", L"Alt+Enter");
+    int cmd = ui::PopupMenu(hwnd_, pt, v);
+    switch (cmd) {
+    case 1: NavOpen(path, 0); break;
+    case 2: NavOpen(path, 1); break;
+    case 3: NavOpen(path, 2); break;
+    case 4: ToggleFavorite(path); break;
+    case 5: shell::ShowProperties(hwnd_, {path}); break;
+    default: break;
+    }
 }
 
 // ── 되돌리기 ──
@@ -765,6 +1003,7 @@ void MainWindow::PushUndo(UndoAction a) {
     if (toastUndo_) { toastText_.clear(); toastUndo_ = false; hoverToast_ = false; Invalidate(); }
     undo_.push_back(std::move(a));
     if (undo_.size() > 30) undo_.erase(undo_.begin());
+    BarsChanged();
 }
 
 void MainWindow::SelectAfterReload(const std::vector<std::wstring>& paths) {
@@ -779,6 +1018,7 @@ void MainWindow::Undo() {
     if (undo_.empty()) { Toast(L"21A9", L"되돌릴 작업이 없음"); return; }
     UndoAction a = std::move(undo_.back());
     undo_.pop_back();
+    BarsChanged();
     auto exists = [](const std::wstring& p) { return GetFileAttributesW(util::LongPath(p).c_str()) != INVALID_FILE_ATTRIBUTES; };
     switch (a.kind) {
     case UndoAction::Kind::Rename: {
@@ -872,12 +1112,13 @@ void MainWindow::Undo() {
 
 // ── 미리보기·퀵메뉴 ──
 void MainWindow::ToggleQuickView() {
-    if (qv_ && qv_->IsOpen()) { qv_->Close(); return; }
+    if (qv_ && qv_->IsOpen()) { qv_->Close(); BarsChanged(); return; }
     Pane& p = Active();
     TabState* t = p.Active();
     if (!t || t->focus < 0 || t->focus >= (int)t->items.size()) { Toast(L"1F3DE", L"미리볼 파일을 먼저 고름"); return; }
     if (!qv_) qv_ = std::make_unique<qv::QuickView>(this);
     qv_->Show(hwnd_, p.List().FullPath(t->focus), t->items[t->focus].isDir());
+    BarsChanged();
 }
 
 void MainWindow::UpdateQuickView() {
@@ -889,7 +1130,7 @@ void MainWindow::UpdateQuickView() {
     if (!util::PathEquals(path, qv_->Path())) qv_->Show(hwnd_, path, t->items[t->focus].isDir());
 }
 
-void MainWindow::QuickViewClosed() { Invalidate(); }
+void MainWindow::QuickViewClosed() { Invalidate(); BarsChanged(); }
 
 bool MainWindow::QuickViewDockRect(RECT& r) {
     if (!IsWindowVisible(hwnd_) || IsIconic(hwnd_)) return false;
@@ -901,9 +1142,12 @@ bool MainWindow::QuickViewDockRect(RECT& r) {
         int sx = PxI(sp.left), sw = PxI(5);
         r = active_ == 0 ? RECT{sx + sw, top, rc.right, bottom} : RECT{0, top, sx, bottom};
     } else {
-        // 한 창 보기: 오른쪽 절반, 주소 줄 아래부터 (경로·거르기는 계속 보이게)
-        int w = std::max(PxI(420), (int)(rc.right * 0.5));
-        r = RECT{rc.right - w, PxI(TabH() * 2), rc.right, bottom};
+        // 한 창 보기: 목록의 오른쪽 절반 (주소·검색·명령 줄·탐색 창은 계속 보이게)
+        RECT lr;
+        GetWindowRect(Active().List().hwnd(), &lr);
+        MapWindowPoints(nullptr, hwnd_, reinterpret_cast<POINT*>(&lr), 2);
+        int w = std::max(PxI(420), (int)((lr.right - lr.left) * 0.5));
+        r = RECT{std::max(0, (int)lr.right - w), lr.top, lr.right, bottom};
     }
     if (r.right - r.left < PxI(320) || r.bottom - r.top < PxI(240)) return false;
     MapWindowPoints(hwnd_, nullptr, reinterpret_cast<POINT*>(&r), 2);
@@ -1057,6 +1301,7 @@ void MainWindow::RemoveFavorites(const std::vector<std::wstring>& paths) {
 
 void MainWindow::FavoritesChanged() {
     SetFavoriteFolders(Cfg().favorites);
+    if (nav_) nav_->Reload();
     for (auto& p : panes_) if (IsDrivesPath(p->Path())) p->Refresh(true);
     SaveState();
     Invalidate();
@@ -1130,6 +1375,11 @@ std::vector<ui::MenuItem> MainWindow::AppMenuItems() {
     radio(11, L"자세히", t && t->viewMode == 1, L"Ctrl+Shift+6");
     toggle(12, L"1F440", L"숨김 파일 보기", Cfg().showHidden, L"Ctrl+H");
     toggle(13, L"1FA9F", L"두 창 보기", Cfg().dual, L"Alt+F2");
+    toggle(14, L"1F5C2", L"탐색 창", Explorer() && Cfg().showNav);
+    v.push_back(ui::MenuItem::Sep());
+    v.push_back(ui::MenuItem::Head(L"화면 배치"));
+    radio(15, L"탐색기형 (탐색 창·검색·명령 줄)", Explorer());
+    radio(16, L"간결형 (목록을 가장 넓게)", !Explorer());
     v.push_back(ui::MenuItem::Sep());
     v.push_back(ui::MenuItem::Head(L"화면 테마"));
     radio(40, L"윈도 설정 따라가기", Cfg().theme == 0);
@@ -1161,6 +1411,9 @@ void MainWindow::RunAppMenuCommand(int cmd) {
     case 11: SetView(1); break;
     case 12: ToggleHidden(); break;
     case 13: ToggleDual(); break;
+    case 14: ToggleNav(); break;
+    case 15: SetLayout(0); break;
+    case 16: SetLayout(1); break;
     case 20: ToggleWinE(); break;
     case 21: Cfg().confirmMove = !Cfg().confirmMove; break;
     case 22: integration::OpenInWindowsExplorer(Active().Path()); break;
@@ -1173,8 +1426,8 @@ void MainWindow::RunAppMenuCommand(int cmd) {
     SaveState();
 }
 
-void MainWindow::ShowAppMenu(POINT pt) {
-    int cmd = ui::PopupMenu(hwnd_, pt, AppMenuItems(), true);
+void MainWindow::ShowAppMenu(POINT pt, bool above) {
+    int cmd = ui::PopupMenu(hwnd_, pt, AppMenuItems(), above);
     RunAppMenuCommand(cmd);
 }
 
@@ -1388,6 +1641,16 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOVE:
         if (qv_) qv_->Redock();
         break;
+    case WM_CLIPBOARDUPDATE:
+        BarsChanged();
+        return 0;
+    case WM_DEVICECHANGE:
+        // USB 등을 꽂거나 뺐으면 탐색 창·내 PC 드라이브 목록을 다시 읽음
+        if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
+            if (nav_) nav_->Reload();
+            for (auto& p : panes_) if (IsDrivesPath(p->Path())) p->Refresh(true);
+        }
+        return TRUE;
     case WM_GETMINMAXINFO: {
         auto* mi = reinterpret_cast<MINMAXINFO*>(lp);
         mi->ptMinTrackSize = {PxI(560), PxI(340)};
@@ -1419,7 +1682,11 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         D2D1_RECT_F mb = MenuBtnRect();
         bool hm = x >= mb.left && x <= mb.right && y >= mb.top && y <= mb.bottom;
         int hs = -1;
-        for (int i = 0; i < 4; ++i) { D2D1_RECT_F r = StatusBtnRect(i); if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) hs = i; }
+        for (int i = 0; i < 6; ++i) {
+            if (!StatusBtnVisible(i)) continue;
+            D2D1_RECT_F r = StatusBtnRect(i);
+            if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) hs = i;
+        }
         bool ht = toastUndo_ && toastRect_.right > toastRect_.left && x >= toastRect_.left && x < toastRect_.right && y >= toastRect_.top && y < toastRect_.bottom;
         if (hm != hoverMenu_ || hs != hoverStatus_ || ht != hoverToast_) { hoverMenu_ = hm; hoverStatus_ = hs; hoverToast_ = ht; Invalidate(); }
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
@@ -1438,11 +1705,13 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             ShowAppMenu(pt);
             return 0;
         }
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 6; ++i) {
+            if (!StatusBtnVisible(i)) continue;
             D2D1_RECT_F r = StatusBtnRect(i);
             if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) continue;
             TabState* at = Active().Active();
-            if (i == 0) ToggleQuickView();
+            if (i == 4 || i == 5) SetView(i == 4 ? 1 : 0);
+            else if (i == 0) ToggleQuickView();
             else if (i == 1) {
                 POINT pt{PxI(r.left), PxI(r.top) - PxI(2)};
                 ClientToScreen(hwnd_, &pt);
@@ -1705,7 +1974,10 @@ void MainWindow::RunShots(const std::wstring& dir) {
     std::wstring pics = util::Join(root, L"사진");
     for (int i = 1; i <= 14; ++i) WriteSample(util::Join(pics, L"IMG_20261" + std::to_wstring(100 + i) + L".jpg"), 1800000 + i * 33331);
 
-    Cfg().dual = true;
+    // 기본 배치(탐색기형 · 한 창)로 찍음. 간결형·두 창은 뒤에서 따로
+    Cfg().dual = false;
+    Cfg().layout = 0;
+    Cfg().showNav = true;
     Cfg().split = 0.5f;
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(MonitorFromWindow(hwnd_, MONITOR_DEFAULTTOPRIMARY), &mi);
@@ -1736,15 +2008,14 @@ void MainWindow::RunShots(const std::wstring& dir) {
     Pump(700);
     CaptureWindowPng(hwnd_, util::Join(dir, L"2-main-dark.png"));
 
-    D2D1_RECT_F mb = MenuBtnRect();
-    POINT pt{PxI(mb.left), PxI(mb.top) - PxI(2)};
-    ClientToScreen(hwnd_, &pt);
-    ui::ShotMenu(hwnd_, pt, AppMenuItems(), true, util::Join(dir, L"3-menu-dark.png"));
+    // 명령 줄의 ⋯ (더 보기) 메뉴
+    POINT pt = Active().Commands().AnchorOf(kCmdMore);
+    ui::ShotMenu(hwnd_, pt, AppMenuItems(), false, util::Join(dir, L"3-menu-dark.png"));
 
     Cfg().theme = 1;
     ApplyTheme();
     Pump(500);
-    ui::ShotMenu(hwnd_, pt, AppMenuItems(), true, util::Join(dir, L"4-menu-light.png"));
+    ui::ShotMenu(hwnd_, pt, AppMenuItems(), false, util::Join(dir, L"4-menu-light.png"));
 
     ops::ConflictInfo ci;
     ci.src = util::Join(pics, L"IMG_202611101.jpg");
@@ -1844,11 +2115,25 @@ void MainWindow::RunShots(const std::wstring& dir) {
     focusName(L"깃털이 풍경.bmp");
     UpdateQuickView();
     SetForegroundWindow(hwnd_);
-    hoverStatus_ = 0;
+    cmdHint_ = CommandHint(kCmdPreview);
     Invalidate();
     Pump(1200);
     CaptureWindowPng(hwnd_, util::Join(dir, L"16-preview-docked.png"), true);
-    hoverStatus_ = -1;
+    cmdHint_.clear();
     if (qv_) qv_->Close();
+    // 화면 배치 비교: 간결형 두 창 · 탐색기형 두 창
+    Cfg().dual = true;
+    Cfg().layout = 1;
+    for (auto& p : panes_) p->Address().Invalidate();
+    LayoutChildren();
+    SetActive(0);
+    SetFocus(Active().List().hwnd());
+    Pump(800);
+    CaptureWindowPng(hwnd_, util::Join(dir, L"17-compact-dual.png"));
+    Cfg().layout = 0;
+    for (auto& p : panes_) p->Address().Invalidate();
+    LayoutChildren();
+    Pump(800);
+    CaptureWindowPng(hwnd_, util::Join(dir, L"18-explorer-dual.png"));
     Cfg().theme = 0;
 }

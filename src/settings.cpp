@@ -60,7 +60,7 @@ static bool ReadIni(const std::wstring& path, IniMap& out) {
 
 void Settings::Load() {
     IniMap ini;
-    if (!ReadIni(IniPath(), ini)) return;
+    if (!ReadIni(IniPath(), ini)) { fresh = true; return; }
     auto S = [&](const wchar_t* sec, const wchar_t* key, const wchar_t* def = L"") -> std::wstring {
         auto a = ini.find(util::Lower(sec));
         if (a == ini.end()) return def;
@@ -79,12 +79,15 @@ void Settings::Load() {
     w = I(L"Window", L"w", 1280);
     h = I(L"Window", L"h", 800);
     maximized = I(L"Window", L"maximized", 0) != 0;
-    dual = I(L"Window", L"dual", 1) != 0;
+    dual = I(L"Window", L"dual", 0) != 0;
     split = I(L"Window", L"split", 500) / 1000.f;
     if (split < 0.1f || split > 0.9f) split = 0.5f;
     activePane = I(L"Window", L"activePane", 0) ? 1 : 0;
     showHidden = I(L"View", L"showHidden", 0) != 0;
     theme = std::clamp(I(L"View", L"theme", 0), 0, 2);
+    layout = std::clamp(I(L"View", L"layout", 0), 0, 1);
+    showNav = I(L"View", L"showNav", 1) != 0;
+    navW = std::clamp(I(L"View", L"navW", 210), 140, 420);
     colExt = std::clamp(I(L"View", L"colExt", 64), 36, 400);
     colSize = std::clamp(I(L"View", L"colSize", 84), 40, 400);
     colDate = std::clamp(I(L"View", L"colDate", 124), 60, 400);
@@ -105,7 +108,7 @@ void Settings::Load() {
             if (!t.empty()) ps.tabs.push_back(t);
         }
         ps.activeTab = I(sec.c_str(), L"activeTab", 0);
-        ps.viewMode = std::clamp(I(sec.c_str(), L"viewMode", 0), 0, 1);
+        ps.viewMode = std::clamp(I(sec.c_str(), L"viewMode", 1), 0, 1);
         ps.sortKey = std::clamp(I(sec.c_str(), L"sortKey", 0), 0, 4);
         ps.sortDesc = I(sec.c_str(), L"sortDesc", 0) != 0;
     }
@@ -140,6 +143,7 @@ void Settings::Save() const {
     ki(L"maximized", maximized); ki(L"dual", dual); ki(L"split", (int)(split * 1000)); ki(L"activePane", activePane);
     sec(L"View");
     ki(L"showHidden", showHidden); ki(L"theme", theme);
+    ki(L"layout", layout); ki(L"showNav", showNav); ki(L"navW", navW);
     ki(L"colExt", colExt); ki(L"colSize", colSize); ki(L"colDate", colDate); ki(L"colAttr", colAttr);
     sec(L"Operation");
     ki(L"confirmMove", confirmMove); ki(L"winEHook", winEHook);

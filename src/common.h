@@ -88,4 +88,5 @@ enum : UINT {
     WM_APP_QV_PDF,           // PDF 정보·쪽 그림 (lParam=new qv::PdfMsg)
     WM_APP_QV_HANDLER,       // 미리보기 처리기 결과 (wParam=generation, lParam=HRESULT)
     WM_APP_QM_DONE,          // 퀵메뉴 작업 끝 (lParam=new qm::OpResult)
+    WM_APP_NAV_LOADED,       // 탐색 창 목록 읽기 끝 (wParam=generation, lParam=new Listing)
 };

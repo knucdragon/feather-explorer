@@ -26,7 +26,7 @@ set(CORE_SOURCES src/util.cpp src/fileops.cpp)
 set(APP_SOURCES
   src/main.cpp src/gfx.cpp src/settings.cpp src/model.cpp src/shell.cpp
   src/filelist.cpp src/pane.cpp src/ui.cpp src/opsui.cpp src/mainwnd.cpp src/integration.cpp
-  src/quickview.cpp src/quickmenu.cpp src/previewdata.cpp
+  src/quickview.cpp src/quickmenu.cpp src/previewdata.cpp src/navpane.cpp
   res/app.rc)
 
 set(WIN_LIBS d2d1 dwrite windowscodecs ole32 oleaut32 shell32 shlwapi comctl32 uuid user32 gdi32 advapi32 dwmapi uxtheme

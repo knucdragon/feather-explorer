@@ -5,7 +5,7 @@
 struct PaneSettings {
     std::vector<std::wstring> tabs;
     int activeTab = 0;
-    int viewMode = 0;   // 0 여러 열 목록, 1 자세히
+    int viewMode = 1;   // 0 여러 열 목록, 1 자세히 (처음에는 윈도 탐색기처럼 자세히)
     int sortKey = 0;    // 0 이름 1 확장자 2 크기 3 날짜 4 속성
     bool sortDesc = false;
 };
@@ -14,12 +14,15 @@ struct Settings {
     // 창
     int x = CW_USEDEFAULT, y = CW_USEDEFAULT, w = 1280, h = 800;
     bool maximized = false;
-    bool dual = true;
+    bool dual = false;                // 처음에는 윈도 탐색기처럼 한 창 (Alt+F2로 두 창)
     float split = 0.5f;
     int activePane = 0;
     PaneSettings pane[2];
     // 표시
     bool showHidden = false;
+    int layout = 0;                   // 화면 배치: 0 탐색기형(탐색 창·검색 상자·명령 줄), 1 간결형(목록을 가장 넓게)
+    bool showNav = true;              // 탐색기형의 왼쪽 탐색 창
+    int navW = 210;                   // 탐색 창 너비(DIP)
     int theme = 0;                    // 0 윈도 설정 따라가기, 1 밝게, 2 어둡게
     int colExt = 64, colSize = 84, colDate = 124, colAttr = 52;  // 자세히 보기 열 너비(DIP)
     // 동작
@@ -29,6 +32,7 @@ struct Settings {
     UINT hotkeyVk = 'E';
     bool trayTipShown = false;
     int tipVersion = 0;               // 새 기능 안내를 어디까지 보여 줬는지
+    bool fresh = false;               // 설정 파일이 없었음 (처음 설치) — 저장하지 않음
     // 즐겨찾기 폴더 (내 PC 첫 화면 맨 위, 주소 줄 '내 PC' 목록에 표시)
     std::vector<std::wstring> favorites;
     bool IsFavorite(const std::wstring& path) const;

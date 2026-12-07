@@ -252,9 +252,19 @@ void AddressBar::BuildCrumbs() {
     for (auto& cr : crumbs_) cr.w = MeasureText(f_.Get(), cr.label) + 12;
 }
 
+int AddressBar::NavButtons() const { return Cfg().layout == 0 ? 4 : 3; }
+
+D2D1_RECT_F AddressBar::SearchBox() const {
+    float W = ClientW(), H = ClientH();
+    if (Cfg().layout != 0 || W < 420) return D2D1::RectF(0, 0, 0, 0);
+    float sw = std::clamp(W * 0.28f, 150.f, 270.f);
+    return D2D1::RectF(W - 8 - sw, 4, W - 8, H - 4);
+}
+
 D2D1_RECT_F AddressBar::FilterChip() const {
     const std::wstring& f = pane_->Filter();
-    if (f.empty() || edit_) return D2D1::RectF(0, 0, 0, 0);
+    D2D1_RECT_F sb = SearchBox();
+    if (f.empty() || edit_ || sb.right > sb.left) return D2D1::RectF(0, 0, 0, 0);   // 탐색기형은 검색 상자 안에 보여 줌
     float W = ClientW(), H = ClientH();
     float tw = std::min(MeasureText(fChip_.Get(), f) + 104.f, std::max(120.f, (W - startX_) * 0.5f));
     return D2D1::RectF(W - 8 - 4 - tw, 8, W - 8 - 4, H - 8);
@@ -265,20 +275,61 @@ void AddressBar::OnPaint(ID2D1DeviceContext*) {
     float W = ClientW(), H = ClientH();
     Fill(D2D1::RectF(0, 0, W, H), c.bg);
     TabState* t = pane_->Active();
-    // 뒤로·앞으로·위로
-    bool can[3] = {t && !t->back.empty(), t && !t->fwd.empty(), t && !IsDrivesPath(t->path)};
-    for (int i = 0; i < 3; ++i) {
+    // 뒤로·앞으로·위로 (+ 탐색기형은 새로 고침)
+    int nb = NavButtons();
+    bool can[4] = {t && !t->back.empty(), t && !t->fwd.empty(), t && !IsDrivesPath(t->path), t != nullptr};
+    for (int i = 0; i < nb; ++i) {
         float x = 6 + i * 30.f, cy = H / 2;
         if (hoverBtn_ == i && can[i]) FillRound(D2D1::RectF(x, cy - 13, x + 28, cy + 13), 7, c.hover);
         UINT32 col = can[i] ? c.text2 : c.disabled;
-        Chevron(x + 14, cy, 10, i == 0 ? 2 : i == 1 ? 0 : 3, col, 1.7f);
+        if (i < 3) Chevron(x + 14, cy, 10, i == 0 ? 2 : i == 1 ? 0 : 3, col, 1.7f);
+        else {
+            // 새로 고침: 열린 원 + 끝의 화살촉 (시계 방향)
+            float cx = x + 14, r = 5.5f;
+            Arc(cx, cy, r, 20, 290, col, 1.5f);
+            const float k = 3.14159265f / 180.f;
+            float a = 310 * k;
+            D2D1_POINT_2F tip{cx + r * std::cos(a), cy + r * std::sin(a)};
+            float tx = -std::sin(a), ty = std::cos(a);   // 진행 방향
+            for (float d : {-0.6f, 0.6f}) {
+                float bx = -(tx * std::cos(d) - ty * std::sin(d)), by = -(tx * std::sin(d) + ty * std::cos(d));
+                Line(tip, {tip.x + bx * 4.f, tip.y + by * 4.f}, col, 1.5f);
+            }
+        }
     }
-    startX_ = 6 + 3 * 30.f + 6;
-    D2D1_RECT_F box = D2D1::RectF(startX_, 4, W - 8, H - 4);
+    startX_ = 6 + nb * 30.f + 6;
+    D2D1_RECT_F sb = SearchBox();
+    bool searchBox = sb.right > sb.left;
+    bool editInSearch = edit_ && filterMode_ && searchBox;
+    D2D1_RECT_F box = D2D1::RectF(startX_, 4, searchBox ? sb.left - 8 : W - 8, H - 4);
+    bool boxEdit = edit_ && !editInSearch;
     FillRound(box, 8, c.bgSub);
-    StrokeRound(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), 8, edit_ ? c.accent : c.line,
-                edit_ ? 1.5f : 1.f);
-    if (edit_) {
+    StrokeRound(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), 8, boxEdit ? c.accent : c.line,
+                boxEdit ? 1.5f : 1.f);
+    if (searchBox) {
+        // 검색 상자 (윈도 탐색기와 같은 자리) — 이 폴더에서 바로 거름, 초성도 됨
+        FillRound(sb, 8, c.bgSub);
+        bool hot = editInSearch;
+        StrokeRound(D2D1::RectF(sb.left + 0.5f, sb.top + 0.5f, sb.right - 0.5f, sb.bottom - 0.5f), 8,
+                    hot ? c.accent : (hoverSearch_ ? c.text3 : c.line), hot ? 1.5f : 1.f);
+        float mx = sb.left + 15, my = H / 2;
+        Circle(mx - 1, my - 1, 4.5f, c.text3, 1.4f);
+        Line({mx + 2.3f, my + 2.3f}, {mx + 5.5f, my + 5.5f}, c.text3, 1.6f);
+        if (!editInSearch) {
+            const std::wstring& f = pane_->Filter();
+            if (!f.empty()) {
+                std::wstring label = L"'" + f + L"' " + std::to_wstring(t ? t->items.size() : 0) + L"개";
+                Text(label, fChip_.Get(), D2D1::RectF(sb.left + 28, sb.top, sb.right - 28, sb.bottom), c.accent);
+                float cx = sb.right - 14, cy = H / 2;
+                if (hoverSearchX_) FillRound(D2D1::RectF(cx - 9, cy - 9, cx + 9, cy + 9), 5, c.hoverStrong);
+                Cross(cx, cy, 7, c.text2, 1.4f);
+            } else {
+                std::wstring ph = (!t || IsDrivesPath(t->path)) ? L"폴더를 열면 검색할 수 있음" : DisplayName(t->path) + L" 검색";
+                Text(ph, f_.Get(), D2D1::RectF(sb.left + 28, sb.top, sb.right - 8, sb.bottom), c.text3);
+            }
+        }
+    }
+    if (boxEdit) {
         if (filterMode_) Emoji(L"1F50D", D2D1::RectF(box.left + 8, H / 2 - 8, box.left + 24, H / 2 + 8));
         return;
     }
@@ -388,7 +439,6 @@ void AddressBar::ShowHistoryMenu(bool back) {
 }
 
 HWND AddressBar::MakeEdit(const std::wstring& text) {
-    float W = ClientW(), H = ClientH();
     if (!font_) {
         gfx::EnsureGdiFonts();
         LOGFONTW lf{};
@@ -398,13 +448,26 @@ HWND AddressBar::MakeEdit(const std::wstring& text) {
         wcscpy_s(lf.lfFaceName, gfx::BodyFont());
         font_ = CreateFontIndirectW(&lf);
     }
-    float left = startX_ + (filterMode_ ? 30 : 10);
-    int ex = PxI(left), ey = PxI(H / 2 - 9.5f);
-    HWND e = CreateWindowExW(0, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, ex, ey, PxI(W - 8 - 10) - ex, PxI(19), hwnd_,
+    HWND e = CreateWindowExW(0, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, hwnd_,
                              nullptr, GetModuleHandleW(nullptr), nullptr);
     SendMessageW(e, WM_SETFONT, (WPARAM)font_, TRUE);
     SetWindowSubclass(e, &AddressBar::EditProc, 1, (DWORD_PTR)this);
+    edit_ = e;
+    PlaceEdit();
     return e;
+}
+
+void AddressBar::PlaceEdit() {
+    if (!edit_) return;
+    float W = ClientW(), H = ClientH();
+    startX_ = 6 + NavButtons() * 30.f + 6;
+    D2D1_RECT_F sb = SearchBox();
+    bool searchBox = sb.right > sb.left;
+    float left, right;
+    if (filterMode_ && searchBox) { left = sb.left + 28; right = sb.right - 8; }
+    else { left = startX_ + (filterMode_ ? 30 : 10); right = (searchBox ? sb.left - 8 : W - 8) - 10; }
+    int ex = PxI(left), ey = PxI(H / 2 - 9.5f);
+    SetWindowPos(edit_, nullptr, ex, ey, std::max(10, PxI(right) - ex), PxI(19), SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void AddressBar::BeginEdit() {
@@ -424,7 +487,8 @@ void AddressBar::BeginFilter() {
     if (edit_) EndEdit(false);
     filterMode_ = true;
     edit_ = MakeEdit(pane_->Filter());
-    SendMessageW(edit_, EM_SETCUEBANNER, TRUE, (LPARAM)L"이 폴더에서 거르기 · 초성(ㅅㅇ)·*.jpg도 됨 · Esc 그만");
+    SendMessageW(edit_, EM_SETCUEBANNER, TRUE,
+                 (LPARAM)(Cfg().layout == 0 ? L"이 폴더에서 찾기 (초성 ㅅㅇ·*.jpg도 됨)" : L"이 폴더에서 거르기 · 초성(ㅅㅇ)·*.jpg도 됨 · Esc 그만"));
     SendMessageW(edit_, EM_SETSEL, 0, -1);
     SetFocus(edit_);
     Invalidate();
@@ -545,8 +609,12 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         D2D1_RECT_F chip = FilterChip();
         bool onChip = chip.right > chip.left && x >= chip.left && x < chip.right && y >= chip.top && y < chip.bottom;
         bool onChipX = onChip && x >= chip.right - 24;
-        if (x < startX_) hb = std::min(2, (int)((x - 6) / 30.f));
-        else if (!onChip) for (int i = 0; i < (int)crumbs_.size(); ++i) {
+        D2D1_RECT_F sb = SearchBox();
+        bool onSearch = sb.right > sb.left && x >= sb.left && x < sb.right && y >= sb.top && y < sb.bottom;
+        bool onSearchX = onSearch && !pane_->Filter().empty() && !(edit_ && filterMode_) && x >= sb.right - 26;
+        if (onSearch != hoverSearch_ || onSearchX != hoverSearchX_) { hoverSearch_ = onSearch; hoverSearchX_ = onSearchX; Invalidate(); }
+        if (x < startX_) hb = std::max(0, std::min(NavButtons() - 1, (int)((x - 6) / 30.f)));
+        else if (!onChip && !onSearch) for (int i = 0; i < (int)crumbs_.size(); ++i) {
             auto& cr = crumbs_[i];
             if (x >= cr.x && x < cr.x + cr.w) hc = i;
             else if (x >= cr.sepX && x < cr.sepX + 18) hs = i;
@@ -559,14 +627,27 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         TrackMouseEvent(&tme);
         return 0;
     }
-    case WM_MOUSELEAVE: hoverBtn_ = hoverCrumb_ = hoverSep_ = -1; hoverChip_ = hoverChipX_ = false; Invalidate(); return 0;
+    case WM_MOUSELEAVE:
+        hoverBtn_ = hoverCrumb_ = hoverSep_ = -1;
+        hoverChip_ = hoverChipX_ = hoverSearch_ = hoverSearchX_ = false;
+        Invalidate();
+        return 0;
     case WM_LBUTTONDOWN: {
         pane_->Host()->PaneActivated(pane_);
         float x = Dip(GET_X_LPARAM(lp)), y = Dip(GET_Y_LPARAM(lp));
         if (x < startX_) {
             int b = (int)((x - 6) / 30.f);
             if (b == 0) pane_->Back(); else if (b == 1) pane_->Forward(); else if (b == 2) pane_->Up();
+            else if (b == 3 && NavButtons() > 3) pane_->Refresh(true);
             SetFocus(pane_->List().hwnd());
+            return 0;
+        }
+        D2D1_RECT_F sb = SearchBox();
+        if (sb.right > sb.left && x >= sb.left && x < sb.right && y >= sb.top && y < sb.bottom) {
+            if (!pane_->Filter().empty() && !(edit_ && filterMode_) && x >= sb.right - 26) {
+                pane_->SetFilter(L"");
+                SetFocus(pane_->List().hwnd());
+            } else BeginFilter();
             return 0;
         }
         D2D1_RECT_F chip = FilterChip();
@@ -615,17 +696,173 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         else if (cmd == 3) BeginFilter();
         return 0;
     }
-    case WM_SIZE:
-        if (edit_) {
-            // 창 크기가 바뀌면 입력 상자 너비만 맞춤 (입력 중인 글자는 그대로)
-            RECT er; GetWindowRect(edit_, &er);
-            MapWindowPoints(nullptr, hwnd_, (POINT*)&er, 2);
-            SetWindowPos(edit_, nullptr, 0, 0, std::max(10, (int)LOWORD(lp) - PxI(18) - (int)er.left), (int)(er.bottom - er.top),
-                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        break;
+    case WM_SIZE: {
+        // 창 크기가 바뀌면 입력 상자 자리·너비만 맞춤 (입력 중인 글자는 그대로)
+        LRESULT r = D2DWindow::OnMessage(msg, wp, lp);
+        PlaceEdit();
+        return r;
+    }
     case WM_DESTROY:
         RevokeDragDrop(hwnd_);
+        break;
+    }
+    return D2DWindow::OnMessage(msg, wp, lp);
+}
+
+// ════════════════ CommandBar ════════════════
+
+bool CommandBar::Create(HWND parent) {
+    if (!CreateChild(parent)) return false;
+    f_ = Format(12.5f);
+    btns_ = {
+        {kCmdNewFolder, L"1F4C1", L"새 폴더", 0, false, false},
+        {kCmdCut, L"2702", L"잘라내기", 1, false, false},
+        {kCmdCopy, L"1F4D1", L"복사", 1, false, false},
+        {kCmdPaste, L"1F4CB", L"붙여넣기", 1, false, false},
+        {kCmdRename, L"270F", L"이름 바꾸기", 1, false, false},
+        {kCmdDelete, L"1F5D1", L"삭제", 1, false, false},
+        {kCmdSort, nullptr, L"정렬", 2, true, false},
+        {kCmdView, nullptr, L"보기", 2, true, false},
+        {kCmdUndo, L"21A9", L"되돌리기", 3, false, false},
+        {kCmdQuick, L"26A1", L"퀵메뉴", 3, false, false},
+        {kCmdMore, nullptr, L"", 3, false, false},
+        {kCmdPreview, L"1F3DE", L"미리보기", 4, false, true},
+    };
+    return true;
+}
+
+// 넓으면 모든 단추에 글자, 좁아지면 잘라내기·복사 등은 아이콘만 → 그래도 좁으면 모두 아이콘만
+void CommandBar::DoLayout() {
+    float W = ClientW();
+    if (W == laidW_) return;
+    laidW_ = W;
+    auto width = [&](const Btn& b, bool label) {
+        float w = 36;
+        if (label && b.label[0]) w = 10 + 18 + 6 + MeasureText(f_.Get(), b.label) + 10;
+        if (b.drop) w += label ? 12 : 10;
+        return w;
+    };
+    for (int mode = 0; mode < 3; ++mode) {
+        float x = 8, rightW = 0;
+        int lastGroup = -1;
+        for (auto& b : btns_) {
+            b.showLabel = mode == 0 || (mode == 1 && (b.group == 0 || b.group == 2 || b.group == 4));
+            b.w = width(b, b.showLabel);
+            if (b.right) { rightW += b.w; continue; }
+            if (lastGroup >= 0 && b.group != lastGroup) x += 13;   // 무리 사이 구분선
+            lastGroup = b.group;
+            b.x = x;
+            x += b.w + 2;
+        }
+        float rx = W - 8;
+        for (auto it = btns_.rbegin(); it != btns_.rend(); ++it)
+            if (it->right) { rx -= it->w; it->x = rx; rx -= 2; }
+        if (x + 16 <= rx || mode == 2) {
+            // 그래도 넘치면 오른쪽 단추와 겹치는 것은 감춤
+            for (auto& b : btns_) if (!b.right && b.x + b.w > rx - 4) b.w = 0;
+            return;
+        }
+    }
+}
+
+D2D1_RECT_F CommandBar::BtnRect(const Btn& b) const { return D2D1::RectF(b.x, 4, b.x + b.w, ClientH() - 5); }
+
+int CommandBar::Hit(float x, float y) const {
+    for (int i = 0; i < (int)btns_.size(); ++i) {
+        if (btns_[i].w <= 0) continue;
+        D2D1_RECT_F r = BtnRect(btns_[i]);
+        if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) return i;
+    }
+    return -1;
+}
+
+POINT CommandBar::AnchorOf(int cmd) {
+    DoLayout();
+    POINT pt{0, PxI(ClientH() - 4)};
+    for (auto& b : btns_) if (b.cmd == cmd) pt.x = PxI(b.x);
+    ClientToScreen(hwnd_, &pt);
+    return pt;
+}
+
+void CommandBar::OnPaint(ID2D1DeviceContext*) {
+    const auto& c = C();
+    float W = ClientW(), H = ClientH();
+    Fill(D2D1::RectF(0, 0, W, H), c.bg);
+    LineH(0, W, H - 0.5f, c.line);
+    DoLayout();
+    int lastGroup = -1;
+    for (int i = 0; i < (int)btns_.size(); ++i) {
+        const Btn& b = btns_[i];
+        if (b.w <= 0) continue;
+        if (!b.right && lastGroup >= 0 && b.group != lastGroup) LineV(b.x - 8.5f, 10, H - 11, c.line);
+        if (!b.right) lastGroup = b.group;
+        bool enabled = true, on = false;
+        pane_->Host()->PaneCommandState(pane_, b.cmd, enabled, on);
+        D2D1_RECT_F r = BtnRect(b);
+        if (on) FillRound(r, 7, c.accentSoft);
+        else if (enabled && i == hover_) FillRound(r, 7, press_ == i ? c.hoverStrong : c.hover);
+        float cy = (r.top + r.bottom) / 2, ix = b.x + (b.showLabel && b.label[0] ? 10 : (b.w - (b.drop ? 10 : 0) - 18) / 2);
+        UINT32 g = enabled ? c.text2 : c.disabled;
+        if (b.emoji) Emoji(b.emoji, D2D1::RectF(ix, cy - 9, ix + 18, cy + 9), enabled ? 1.f : 0.35f);
+        else if (b.cmd == kCmdSort) {
+            // ↑↓
+            float ax = ix + 5, bx = ix + 13;
+            LineV(ax, cy - 6, cy + 6, g, 1.5f); Chevron(ax, cy - 4, 7, 3, g, 1.5f);
+            LineV(bx, cy - 6, cy + 6, g, 1.5f); Chevron(bx, cy + 4, 7, 1, g, 1.5f);
+        } else if (b.cmd == kCmdView) {
+            // ☰ (자세히 목록 모양)
+            for (int k = 0; k < 3; ++k) {
+                float ly = cy - 5 + k * 5;
+                FillRound(D2D1::RectF(ix + 1, ly - 1, ix + 4, ly + 2), 1, g);
+                LineH(ix + 6, ix + 17, ly + 0.5f, g, 1.5f);
+            }
+        } else if (b.cmd == kCmdMore) {
+            for (int k = 0; k < 3; ++k) { float dx = ix + 3 + k * 6; FillRound(D2D1::RectF(dx, cy - 1.5f, dx + 3, cy + 1.5f), 1.5f, g); }
+        }
+        if (b.showLabel && b.label[0]) {
+            float tr = r.right - (b.drop ? 20 : 8);
+            Text(b.label, f_.Get(), D2D1::RectF(ix + 24, r.top, tr, r.bottom), on ? c.accent : (enabled ? c.text : c.disabled));
+        }
+        if (b.drop) Chevron(r.right - (b.showLabel ? 12 : 9), cy + 1, 7, 1, g, 1.3f);
+    }
+}
+
+LRESULT CommandBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_SIZE: laidW_ = -1; break;
+    case WM_MOUSEMOVE: {
+        int h = Hit(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
+        if (h != hover_) {
+            hover_ = h;
+            pane_->Host()->PaneCommandHint(pane_, h >= 0 ? btns_[h].cmd : kCmdNone);
+            Invalidate();
+        }
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+        TrackMouseEvent(&tme);
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        if (hover_ != -1) { hover_ = -1; pane_->Host()->PaneCommandHint(pane_, kCmdNone); Invalidate(); }
+        return 0;
+    case WM_LBUTTONDOWN:
+        pane_->Host()->PaneActivated(pane_);
+        press_ = Hit(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
+        Invalidate();
+        return 0;
+    case WM_LBUTTONUP: {
+        int h = Hit(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
+        int p = press_;
+        press_ = -1;
+        Invalidate();
+        if (p < 0 || p != h) return 0;
+        bool enabled = true, on = false;
+        int cmd = btns_[p].cmd;
+        pane_->Host()->PaneCommandState(pane_, cmd, enabled, on);
+        if (enabled) pane_->Host()->PaneCommand(pane_, cmd, AnchorOf(cmd));
+        return 0;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && hover_ >= 0) { SetCursor(LoadCursor(nullptr, IDC_HAND)); return TRUE; }
         break;
     }
     return D2DWindow::OnMessage(msg, wp, lp);
@@ -644,21 +881,26 @@ static bool IsSlowPath(const std::wstring& p) {
 
 
 bool Pane::Create(HWND parent) {
-    return tabs_bar_.Create(parent) && addr_.Create(parent) && list_.Create(parent);
+    return tabs_bar_.Create(parent) && addr_.Create(parent) && cmd_.Create(parent) && list_.Create(parent);
 }
 
-void Pane::Layout(int x, int y, int w, int h, int tabReserveRight) {
+float Pane::HeaderDip() { return 38.f + 38.f + (Cfg().layout == 0 ? 40.f : 0.f); }
+
+void Pane::Layout(int x, int y, int w, int h, int tabReserveRight, int listInset) {
     float s = DpiScale(tabs_bar_.hwnd());
-    int th = (int)(38 * s), ah = (int)(38 * s);
+    int th = (int)(38 * s), ah = (int)(38 * s), ch = Cfg().layout == 0 ? (int)(40 * s) : 0;
     tabs_bar_.Move(x, y, std::max(0, w - tabReserveRight), th);
     addr_.Move(x, y + th, w, ah);
-    list_.Move(x, y + th + ah, w, std::max(0, h - th - ah));
+    if (ch > 0) cmd_.Move(x, y + th + ah, w, ch);
+    listInset = std::max(0, std::min(listInset, w - 120));
+    list_.Move(x + listInset, y + th + ah + ch, std::max(0, w - listInset), std::max(0, h - th - ah - ch));
 }
 
 void Pane::Show(bool on) {
     int cmd = on ? SW_SHOW : SW_HIDE;
     ShowWindow(tabs_bar_.hwnd(), cmd);
     ShowWindow(addr_.hwnd(), cmd);
+    ShowWindow(cmd_.hwnd(), on && Cfg().layout == 0 ? SW_SHOW : SW_HIDE);
     ShowWindow(list_.hwnd(), cmd);
 }
 

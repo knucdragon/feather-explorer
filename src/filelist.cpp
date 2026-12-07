@@ -440,8 +440,14 @@ void FileList::HeaderClick(float x) {
     float W = ClientW();
     float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
     int key = x >= xAttr ? 4 : x >= xDate ? 3 : x >= xSize ? 2 : x >= xExt ? 1 : 0;
-    if (tab_->sortKey == key) tab_->sortDesc = !tab_->sortDesc;
-    else { tab_->sortKey = key; tab_->sortDesc = (key == 2 || key == 3); }
+    if (tab_->sortKey == key) SetSort(key, !tab_->sortDesc);
+    else SetSort(key, key == 2 || key == 3);
+}
+
+void FileList::SetSort(int key, bool desc) {
+    if (!tab_ || IsDrivesPath(tab_->path)) return;
+    tab_->sortKey = std::max(0, std::min(4, key));
+    tab_->sortDesc = desc;
     std::wstring focusName = (tab_->focus >= 0 && tab_->focus < Count()) ? tab_->items[tab_->focus].name : L"";
     SortEntries(tab_->items, tab_->sortKey, tab_->sortDesc);
     if (!tab_->filter.empty()) SortEntries(tab_->all, tab_->sortKey, tab_->sortDesc);
