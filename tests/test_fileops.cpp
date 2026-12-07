@@ -555,13 +555,13 @@ static bool ImgSize(const std::wstring& path, UINT& w, UINT& h) {
 static void TestImageOps() {
     HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     std::wstring d = Fresh(L"imgops");
-    std::wstring big = Join(d, L"큰 사진.bmp"), small = Join(d, L"작은 그림.bmp");
+    std::wstring big = Join(d, L"큰 사진.bmp"), smallImg = Join(d, L"작은 그림.bmp");
     WriteBmpFile(big, 2400, 1600);
-    WriteBmpFile(small, 300, 200);
+    WriteBmpFile(smallImg, 300, 200);
     std::string bigBefore = ReadAll(big);
     UINT w = 0, h = 0;
     {
-        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::Shrink1920, {big, small}));
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::Shrink1920, {big, smallImg}));
         for (auto& f : r->failures) wprintf(L"  그림 실패: %ls — %ls\n", f.path.c_str(), f.reason.c_str());
         CHECK(r->failures.empty());
         CHECK(r->created.size() == 1 && r->skipped == 1);   // 작은 그림은 이미 작아서 건너뜀
@@ -570,19 +570,19 @@ static void TestImageOps() {
         CHECK(ReadAll(big) == bigBefore);                    // 원본 그대로
     }
     {
-        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::RotateLeft, {small}));
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::RotateLeft, {smallImg}));
         CHECK(r->created.size() == 1);
         CHECK(ImgSize(Join(d, L"작은 그림_회전.bmp"), w, h) && w == 200 && h == 300);
     }
     {
-        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::ToPng, {small}));
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::ToPng, {smallImg}));
         CHECK(r->created.size() == 1);
         CHECK(ImgSize(Join(d, L"작은 그림.png"), w, h) && w == 300 && h == 200);
-        std::unique_ptr<qm::OpResult> r2(qm::RunImageOp(qm::ImgOp::ToPng, {small}));   // 같은 이름이 있으면 덮어쓰지 않고 새 이름
+        std::unique_ptr<qm::OpResult> r2(qm::RunImageOp(qm::ImgOp::ToPng, {smallImg}));   // 같은 이름이 있으면 덮어쓰지 않고 새 이름
         CHECK(r2->created.size() == 1 && !util::PathEquals(r2->created[0].second, Join(d, L"작은 그림.png")));
     }
     {
-        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::ToJpg, {small}));
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::ToJpg, {smallImg}));
         CHECK(r->created.size() == 1);
         CHECK(ImgSize(Join(d, L"작은 그림.jpg"), w, h) && w == 300 && h == 200);
     }
