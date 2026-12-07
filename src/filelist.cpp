@@ -311,6 +311,23 @@ void FileList::PaintItemCell(int i, const D2D1_RECT_F& r, bool details) {
         if (!ext.empty()) nameShown = util::StripExtension(e.name);
     }
     Text(nameShown, fName_.Get(), D2D1::RectF(x, r.top, xExt - 8, r.bottom), tc);
+    if (e.isDrive) {
+        // 내 PC: 드라이브는 사용량 막대 + 남은 공간, 자주 쓰는 폴더·즐겨찾기는 실제 위치를 흐리게
+        float cy = (r.top + r.bottom) / 2;
+        if (e.place) {
+            Text(e.drivePath, fSmall_.Get(), D2D1::RectF(xExt, r.top, W - 6, r.bottom), c.text3);
+        } else if (e.total) {
+            float barW = std::clamp((W - 8 - xExt) * 0.35f, 60.f, 140.f);
+            D2D1_RECT_F bar = D2D1::RectF(xExt, cy - 3, xExt + barW, cy + 3);
+            FillRound(bar, 3, c.bgBar);
+            double used = 1.0 - (double)e.free / (double)e.total;
+            used = std::clamp(used, 0.0, 1.0);
+            if (used > 0) FillRound(D2D1::RectF(bar.left, bar.top, bar.left + (float)(barW * used), bar.bottom), 3, used >= 0.9 ? c.danger : c.accent);
+            Text(util::FormatSize(e.free) + L" 남음 / " + util::FormatSize(e.total), fSmall_.Get(),
+                 D2D1::RectF(xExt + barW + 10, r.top, W - 6, r.bottom), used >= 0.9 ? c.danger : c.text2);
+        }
+        return;
+    }
     Text(ext, fSmall_.Get(), D2D1::RectF(xExt, r.top, xSize - 6, r.bottom), c.text3);
     std::wstring sz;
     if (e.isDrive) sz = e.total ? util::FormatSize(e.free) + L" / " + util::FormatSize(e.total) : L"";
@@ -331,6 +348,15 @@ void FileList::PaintDetails() {
     LineH(0, W, HeaderH() - 0.5f, c.line);
     float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
     if (xExt < 108) xExt = 108;
+    if (IsDrivesPath(tab_->path)) {
+        // 내 PC: 정렬 없이 고정 순서라 머리글도 단순하게
+        Text(L"이름", fHeader_.Get(), D2D1::RectF(28, 0, xExt - 8, HeaderH()), c.text2);
+        Text(L"위치 · 남은 공간", fHeader_.Get(), D2D1::RectF(xExt, 0, W - 6, HeaderH()), c.text2);
+        LineV(xExt - 4, 6, HeaderH() - 6, c.line);
+        int vis = VisibleRows() + 1;
+        for (int i = tab_->top; i < Count() && i < tab_->top + vis; ++i) PaintItemCell(i, ItemRect(i), true);
+        return;
+    }
     struct Col { const wchar_t* t; float x, w; int key; DWRITE_TEXT_ALIGNMENT al; };
     Col cols[] = {{L"이름", 28, xExt - 28, 0, DWRITE_TEXT_ALIGNMENT_LEADING},
                   {L"확장자", xExt, colExt_, 1, DWRITE_TEXT_ALIGNMENT_LEADING},
@@ -402,7 +428,7 @@ void FileList::OnPaint(ID2D1DeviceContext*) {
 
 // ── 입력 ──
 int FileList::HeaderSplitAt(float x) const {
-    if (!tab_ || tab_->viewMode != 1) return -1;
+    if (!tab_ || tab_->viewMode != 1 || IsDrivesPath(tab_->path)) return -1;
     float W = ClientW();
     float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
     float seps[4] = {xExt - 4, xSize - 4, xDate - 4, xAttr - 4};
@@ -511,7 +537,7 @@ void FileList::OnLButtonDown(int px, int py, WPARAM keys, bool dbl) {
             SetCapture(hwnd_);
             return;
         }
-        if (!dbl) HeaderClick(x);
+        if (!dbl && !IsDrivesPath(tab_->path)) HeaderClick(x);
         return;
     }
     bool empty = false;
