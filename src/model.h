@@ -13,9 +13,11 @@ struct Entry {
     int icon = -1;          // 시스템 이미지 목록 번호
     bool iconExact = false; // 실제 파일 아이콘을 받아 왔는지
     bool selected = false;
-    // 드라이브 항목
+    // 내 PC 항목 (드라이브·자주 쓰는 폴더·즐겨찾기) — drivePath에 실제 경로
     bool isDrive = false;
-    std::wstring drivePath; // "C:\"
+    std::wstring drivePath; // "C:\" 또는 폴더 경로
+    uint8_t place = 0;      // 0 드라이브, 1 즐겨찾기, 2 자주 쓰는 폴더 (내 PC에서만)
+    int rank = 0;           // 내 PC 안에서의 순서
     uint64_t total = 0, free = 0;
     UINT driveType = 0;
 
@@ -38,6 +40,10 @@ void SortEntries(std::vector<Entry>& v, int key, bool desc);
 // 탭 제목 등에 쓰는 이름
 std::wstring DisplayName(const std::wstring& path);
 bool IsDrivesPath(const std::wstring& p);
+// 내 PC 첫 화면에 보여 줄 즐겨찾기 (설정이 바뀔 때 UI 스레드에서 넘겨줌 — 읽기 스레드와 안전하게 나눠 씀)
+void SetFavoriteFolders(const std::vector<std::wstring>& paths);
+// 자주 쓰는 폴더 (바탕 화면·다운로드·문서·사진·음악·동영상): {이름, 경로}
+std::vector<std::pair<std::wstring, std::wstring>> KnownFolders();
 
 // 폴더 변경 감시
 class DirWatcher {

@@ -280,7 +280,8 @@ void FileList::PaintItemCell(int i, const D2D1_RECT_F& r, bool details) {
     if (i == tab_->focus && focused_ && active)
         StrokeRound(D2D1::RectF(r.left + 0.5f, r.top + 0.5f, r.right - 0.5f, r.bottom - 0.5f), 3, c.accent, 1.f);
 
-    if (e.icon < 0) e.icon = shell::GenericIconIndex(e.isDrive ? e.drivePath : e.name, e.isDir() && !e.isDrive);
+    // 처음엔 종류별 공통 아이콘(빠름), 드라이브·자주 쓰는 폴더는 곧 실제 아이콘으로 바뀜
+    if (e.icon < 0) e.icon = shell::GenericIconIndex(e.isDrive && !e.place ? e.drivePath : e.name, e.isDir() && (!e.isDrive || e.place));
     float x = r.left + 6;
     if (ID2D1Bitmap* bmp = IconBitmap(e.icon)) {
         float y = (r.top + r.bottom) / 2 - 8;
@@ -537,7 +538,8 @@ void FileList::OnLButtonDown(int px, int py, WPARAM keys, bool dbl) {
             pendingSingle_ = -1;
             std::vector<std::wstring> paths;
             for (int k : SelectedIndexes()) paths.push_back(FullPath(k));
-            if (!paths.empty()) shell::DoDrag(hwnd_, paths);
+            // 내 PC(드라이브·자주 쓰는 폴더)에서 끌면 옮기기는 막고 복사·바로 가기만
+            if (!paths.empty()) shell::DoDrag(hwnd_, paths, !IsDrivesPath(tab_->path));
         } else if (pendingSingle_ >= 0) {
             SetFocusIndex(pendingSingle_, true, false, false);
             pendingSingle_ = -1;

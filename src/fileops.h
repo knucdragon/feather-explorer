@@ -47,6 +47,9 @@ struct Result {
     bool aborted = false;
     std::wstring fatal;                       // 시작 전 거부 사유
     std::vector<std::wstring> topLevelTargets; // 작업 뒤 대상 쪽 최상위 항목(선택 표시용)
+    // 되돌리기용: (원본, 이번 작업으로 새로 생긴 대상) — 덮어쓰거나 합친 대상은 넣지 않음(되돌리면 원래 있던 것이 사라지므로)
+    std::vector<std::pair<std::wstring, std::wstring>> created;
+    FILETIME started{};                        // 작업 시작 시각(UTC) — 휴지통에서 이번에 지운 것만 찾을 때 씀
 };
 
 class Host {
@@ -77,5 +80,14 @@ std::wstring RecycleWarning(const std::vector<std::wstring>& paths);
 
 // 남은 임시 파일 이름인지 (~fx????????.fxpart)
 bool IsTempPartName(const std::wstring& name);
+
+// 휴지통으로 보낸 항목을 원래 자리로 되살림 (since 이후 지운 것 중 원래 경로가 같은 가장 최근 항목)
+//  - 원래 자리에 같은 이름이 이미 있으면 되살리지 않음(덮어쓰지 않음)
+struct RestoreResult {
+    int restored = 0;
+    std::vector<std::wstring> restoredPaths;
+    std::vector<Failure> failures;
+};
+RestoreResult RestoreRecycled(const std::vector<std::wstring>& originals, const FILETIME& since);
 
 } // namespace ops

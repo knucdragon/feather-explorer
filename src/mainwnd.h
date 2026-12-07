@@ -56,7 +56,9 @@ private:
     std::vector<std::wstring> SelectedPaths(Pane& p);
     void OpenPath(Pane& p, const std::wstring& full, bool isDir, bool newTab);
     void OpenEntry(Pane& p, int index, bool newTab);
-    void StartJob(ops::Kind kind, std::vector<std::wstring> sources, const std::wstring& dest, bool fromCut = false);
+    // recordUndo: 끝난 뒤 되돌리기 목록에 넣을지 (되돌리기로 시작한 작업은 넣지 않음), after: 끝난 뒤 할 일
+    void StartJob(ops::Kind kind, std::vector<std::wstring> sources, const std::wstring& dest, bool fromCut = false,
+                  bool recordUndo = true, std::function<void()> after = {});
     void CopyMoveToOther(bool move);
     void CopyMoveToFolder(bool move, std::vector<std::wstring> paths = {});
     void DeleteSelected(bool permanent);
@@ -71,6 +73,20 @@ private:
     void SwitchPane();
     void MakeShortcuts(const std::vector<std::wstring>& files, const std::wstring& dir);
     void Toast(const wchar_t* emoji, const std::wstring& text);   // 상태 줄에 잠깐 띄우는 알림
+    // 되돌리기 (Ctrl+Z): 이름 바꾸기·새 폴더·복사·이동·휴지통으로 보내기
+    struct UndoAction {
+        enum class Kind { Rename, NewFolder, Copy, Move, Recycle } kind = Kind::Rename;
+        std::vector<std::pair<std::wstring, std::wstring>> items;   // 이름: {원래, 바뀐} / 새 폴더·휴지통: {경로, ""} / 복사·이동: {원본, 대상}
+        FILETIME when{};
+        std::wstring Label() const;
+    };
+    void PushUndo(UndoAction a);
+    void Undo();
+    void SelectAfterReload(const std::vector<std::wstring>& paths);   // 경로들이 보이는 창에서 다시 읽은 뒤 선택
+    // 즐겨찾기 (Ctrl+D)
+    void ToggleFavorite(const std::wstring& path);
+    void RemoveFavorites(const std::vector<std::wstring>& paths);
+    void FavoritesChanged();
     void ToggleWinE();
     void ToggleAutoStart();
     void SetThemeMode(int mode);
@@ -94,6 +110,8 @@ private:
     std::wstring toastText_;
     const wchar_t* toastEmoji_ = L"";
     ULONGLONG toastAt_ = 0;
+    std::vector<UndoAction> undo_;
+    bool shotMode_ = false;   // 화면 그림 만들 때는 설정을 저장하지 않음
     UINT taskbarCreated_ = 0;
     Com<IDWriteTextFormat> fStatus_, fStatusB_;
     HWND ipc_ = nullptr;

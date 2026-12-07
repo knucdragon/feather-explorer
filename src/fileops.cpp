@@ -1,7 +1,9 @@
 #include "fileops.h"
 #include "util.h"
 #include <set>
+#include <map>
 #include <cwctype>
+#include <sddl.h>
 
 using util::LongPath;
 using util::Join;
@@ -174,6 +176,7 @@ public:
     Engine(const Request& r, Host& h) : req_(r), host_(h) {}
 
     Result Execute() {
+        GetSystemTimeAsFileTime(&res_.started);
         switch (req_.kind) {
         case Kind::Copy:
         case Kind::Move: RunCopyMove(); break;
@@ -428,10 +431,12 @@ private:
 
         if (!sa.isDir()) {
             bool ok = CopyFileSafe(src, target, replace);
-            if (ok && topLevel) res_.itemsDone++;
+            if (ok && topLevel) { res_.itemsDone++; if (!replace) res_.created.push_back({src, target}); }
             return ok;
         }
         if (!EnsureDir(src, target, merge)) return false;
+        // 새로 만든 폴더는 일부만 복사돼도 되돌리기 대상 (원래 없던 폴더이므로)
+        if (topLevel && !merge) res_.created.push_back({src, target});
         bool ok = CopyDirContents(src, target);
         if (topLevel && ok) res_.itemsDone++;
         return ok;
@@ -494,7 +499,7 @@ private:
                     if (!sa.isDir()) { prog_.filesDone++; prog_.bytesDone += sa.size; }
                     else prog_.filesDone++;
                     Report();
-                    if (topLevel) res_.itemsDone++;
+                    if (topLevel) { res_.itemsDone++; if (!replace) res_.created.push_back({src, target}); }
                     return true;
                 }
                 DWORD err = GetLastError();
@@ -517,7 +522,7 @@ private:
                 return false;
             }
             if (!DeleteSourceFile(src)) return false;
-            if (topLevel) res_.itemsDone++;
+            if (topLevel) { res_.itemsDone++; if (!replace) res_.created.push_back({src, target}); }
             return true;
         }
 
@@ -532,7 +537,7 @@ private:
                 if (HandleError(src, err, L"링크를 지우지 못했습니다")) continue;
                 return false;
             }
-            if (topLevel) res_.itemsDone++;
+            if (topLevel) { res_.itemsDone++; if (!merge) res_.created.push_back({src, target}); }
             return true;
         }
 
@@ -556,7 +561,7 @@ private:
         CopyDirTimes(src, target);
         if (!allOk || abort_) return false;
         if (!RemoveEmptyDir(src)) return false;
-        if (topLevel) res_.itemsDone++;
+        if (topLevel) { res_.itemsDone++; if (!merge) res_.created.push_back({src, target}); }
         return true;
     }
 
@@ -740,6 +745,10 @@ private:
 
 std::wstring Precheck(const Request& req) {
     if (req.sources.empty()) return L"선택한 항목이 없습니다.";
+    // 드라이브 자체(C:\ 등)는 복사·이동·삭제 대상이 아님 (내 PC에서 끌어 놓거나 메뉴로 잘못 고른 경우)
+    for (auto& s : req.sources)
+        if (util::Parent(util::Normalize(s)).empty() || util::FileName(util::Normalize(s)).empty())
+            return L"드라이브 전체는 복사·이동·삭제할 수 없습니다:\n" + s;
     if (req.kind == Kind::Copy || req.kind == Kind::Move) {
         DWORD da = GetFileAttributesW(LongPath(req.destDir).c_str());
         if (da == INVALID_FILE_ATTRIBUTES || !(da & FILE_ATTRIBUTE_DIRECTORY))
@@ -801,6 +810,152 @@ bool IsTempPartName(const std::wstring& name) {
     if (name.compare(11, 7, L".fxpart") != 0) return false;
     for (int i = 3; i < 11; ++i) if (!iswxdigit(name[i])) return false;
     return true;
+}
+
+// ── 휴지통 되살리기 ──
+// 휴지통 구조: <드라이브>\$Recycle.Bin\<사용자 SID>\ 아래 $Ixxxxxx(정보)와 $Rxxxxxx(내용)가 짝을 이룸
+//  $I 파일: 판(8바이트, 1 또는 2) · 크기(8) · 지운 시각 FILETIME(8) · [판 2: 경로 글자 수(4)] · 원래 경로(UTF-16)
+namespace {
+
+std::wstring CurrentUserSid() {
+    HANDLE tok = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &tok)) return L"";
+    DWORD n = 0;
+    GetTokenInformation(tok, TokenUser, nullptr, 0, &n);
+    std::wstring out;
+    if (n) {
+        std::vector<BYTE> buf(n);
+        if (GetTokenInformation(tok, TokenUser, buf.data(), n, &n)) {
+            LPWSTR str = nullptr;
+            if (ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buf.data())->User.Sid, &str)) { out = str; LocalFree(str); }
+        }
+    }
+    CloseHandle(tok);
+    return out;
+}
+
+struct BinEntry {
+    std::wstring info, data, original;
+    uint64_t when = 0;
+    bool used = false;
+};
+
+bool ReadBinInfo(const std::wstring& path, std::wstring& original, uint64_t& when) {
+    HANDLE h = CreateFileW(LongPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    std::vector<BYTE> buf(28 + 2 * 32768);
+    DWORD got = 0;
+    BOOL ok = ReadFile(h, buf.data(), (DWORD)buf.size(), &got, nullptr);
+    CloseHandle(h);
+    if (!ok || got < 26) return false;
+    int64_t ver = 0;
+    memcpy(&ver, buf.data(), 8);
+    memcpy(&when, buf.data() + 16, 8);
+    size_t off = 0, maxChars = 0;
+    if (ver == 1) { off = 24; maxChars = (got - 24) / 2; }
+    else if (ver == 2) {
+        if (got < 30) return false;
+        uint32_t len = 0;
+        memcpy(&len, buf.data() + 24, 4);
+        off = 28;
+        maxChars = std::min<size_t>(len, (got - 28) / 2);
+    } else return false;
+    original.clear();
+    for (size_t i = 0; i < maxChars; ++i) {
+        wchar_t ch;
+        memcpy(&ch, buf.data() + off + i * 2, 2);
+        if (!ch) break;
+        original.push_back(ch);
+    }
+    return !original.empty();
+}
+
+std::wstring VolumeRootOf(const std::wstring& path) {
+    wchar_t buf[MAX_PATH] = {};
+    // 지워져 없는 경로여도 문자열로 드라이브(또는 연결 폴더) 뿌리를 찾아 줌
+    if (GetVolumePathNameW(path.c_str(), buf, MAX_PATH) && buf[0]) {
+        std::wstring r = buf;
+        if (r.back() != L'\\') r += L'\\';
+        return r;
+    }
+    if (path.size() >= 3 && path[1] == L':') return path.substr(0, 2) + L"\\";
+    return L"";
+}
+
+} // namespace
+
+RestoreResult RestoreRecycled(const std::vector<std::wstring>& originals, const FILETIME& sinceFt) {
+    RestoreResult rr;
+    std::wstring sid = CurrentUserSid();
+    uint64_t since = util::ToU64(sinceFt.dwHighDateTime, sinceFt.dwLowDateTime);
+    const uint64_t slack = 3ull * 10000000ull;  // 시계 오차 3초
+    since = since > slack ? since - slack : 0;
+    std::map<std::wstring, std::vector<BinEntry>> bins;   // 드라이브별 휴지통 내용 (한 번만 읽음)
+    std::vector<std::wstring> touched;
+    for (auto& o : originals) {
+        std::wstring orig = util::Normalize(o);
+        std::wstring root = VolumeRootOf(orig);
+        if (sid.empty() || root.empty()) { rr.failures.push_back({orig, L"휴지통 위치를 찾지 못함"}); continue; }
+        std::wstring key = util::Lower(root);
+        auto it = bins.find(key);
+        if (it == bins.end()) {
+            std::vector<BinEntry> list;
+            std::wstring dir = root + L"$Recycle.Bin\\" + sid;
+            WIN32_FIND_DATAW fd;
+            HANDLE h = FindFirstFileExW(LongPath(Join(dir, L"$I*")).c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);
+            if (h != INVALID_HANDLE_VALUE) {
+                do {
+                    // 이번 작업 전에 지운 것은 열어 보지 않음 (휴지통이 커도 빠르게)
+                    uint64_t wt = util::ToU64(fd.ftLastWriteTime.dwHighDateTime, fd.ftLastWriteTime.dwLowDateTime);
+                    if (wt + slack < since) continue;
+                    std::wstring name = fd.cFileName;
+                    if (name.size() < 3) continue;
+                    BinEntry e;
+                    e.info = Join(dir, name);
+                    e.data = Join(dir, L"$R" + name.substr(2));
+                    if (!ReadBinInfo(e.info, e.original, e.when) || e.when < since) continue;
+                    list.push_back(std::move(e));
+                } while (FindNextFileW(h, &fd));
+                FindClose(h);
+            }
+            it = bins.emplace(key, std::move(list)).first;
+            touched.push_back(dir);
+        }
+        BinEntry* best = nullptr;
+        for (auto& e : it->second) {
+            if (e.used || CompareStringOrdinal(e.original.c_str(), -1, orig.c_str(), -1, TRUE) != CSTR_EQUAL) continue;
+            if (GetFileAttributesW(LongPath(e.data).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
+            if (!best || e.when > best->when) best = &e;
+        }
+        if (!best) { rr.failures.push_back({orig, L"휴지통에서 찾지 못함 (휴지통을 비웠거나 이미 되살렸을 수 있음)"}); continue; }
+        if (GetFileAttributesW(LongPath(orig).c_str()) != INVALID_FILE_ATTRIBUTES) {
+            rr.failures.push_back({orig, L"원래 자리에 같은 이름이 있어 되살리지 않음 (휴지통에 그대로 있음)"});
+            continue;
+        }
+        std::wstring parent = util::Parent(orig);
+        if (!parent.empty() && GetFileAttributesW(LongPath(parent).c_str()) == INVALID_FILE_ATTRIBUTES)
+            SHCreateDirectoryExW(nullptr, parent.c_str(), nullptr);
+        bool isDir = (GetFileAttributesW(LongPath(best->data).c_str()) & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        // 같은 드라이브 안에서 이름만 바꾸므로 한 번에 끝남 (복사·삭제 없음)
+        if (!MoveFileExW(LongPath(best->data).c_str(), LongPath(orig).c_str(), 0)) {
+            rr.failures.push_back({orig, L"되살리지 못함 — " + util::ErrorText(GetLastError())});
+            continue;
+        }
+        best->used = true;
+        DeleteFileW(LongPath(best->info).c_str());
+        SHChangeNotify(isDir ? SHCNE_MKDIR : SHCNE_CREATE, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, orig.c_str(), nullptr);
+        rr.restored++;
+        rr.restoredPaths.push_back(orig);
+    }
+    for (auto& d : touched) SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSHNOWAIT, d.c_str(), nullptr);
+    if (rr.restored) {
+        // 바탕 화면 휴지통 아이콘(빈 통/찬 통)도 맞춰 줌
+        using UpdateFn = void(WINAPI*)();
+        if (HMODULE sh = GetModuleHandleW(L"shell32.dll"))
+            if (auto fn = reinterpret_cast<UpdateFn>(reinterpret_cast<void*>(GetProcAddress(sh, "SHUpdateRecycleBinIcon")))) fn();
+    }
+    return rr;
 }
 
 } // namespace ops

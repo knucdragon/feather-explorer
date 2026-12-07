@@ -1,12 +1,69 @@
 #include "model.h"
 #include "util.h"
 #include "fileops.h"
+#include <mutex>
 
 bool IsDrivesPath(const std::wstring& p) { return p == kDrivesPath; }
+
+static std::mutex g_favMu;
+static std::vector<std::wstring> g_favorites;
+
+void SetFavoriteFolders(const std::vector<std::wstring>& paths) {
+    std::lock_guard<std::mutex> lk(g_favMu);
+    g_favorites = paths;
+}
+
+std::vector<std::pair<std::wstring, std::wstring>> KnownFolders() {
+    static const struct { const KNOWNFOLDERID* id; const wchar_t* name; } kf[] = {
+        {&FOLDERID_Desktop, L"바탕 화면"}, {&FOLDERID_Downloads, L"다운로드"}, {&FOLDERID_Documents, L"문서"},
+        {&FOLDERID_Pictures, L"사진"},     {&FOLDERID_Music, L"음악"},         {&FOLDERID_Videos, L"동영상"}};
+    std::vector<std::pair<std::wstring, std::wstring>> v;
+    for (auto& k : kf) {
+        PWSTR p = nullptr;
+        // 폴더가 실제로 있는지는 확인하지 않음 (OneDrive 등으로 옮겨진 경우도 윈도가 알려 준 경로 그대로)
+        if (SUCCEEDED(SHGetKnownFolderPath(*k.id, KF_FLAG_DONT_VERIFY, nullptr, &p)) && p) {
+            if (*p) v.push_back({k.name, p});
+            CoTaskMemFree(p);
+        }
+    }
+    return v;
+}
+
+// 내 PC의 폴더 항목 (즐겨찾기·자주 쓰는 폴더). 없어진 폴더는 보여 주지 않음
+static void AddPlace(Listing& L, const std::wstring& name, const std::wstring& path, uint8_t place, int rank) {
+    WIN32_FILE_ATTRIBUTE_DATA d{};
+    if (!GetFileAttributesExW(util::LongPath(path).c_str(), GetFileExInfoStandard, &d) || !(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return;
+    for (auto& e : L.items) if (util::PathEquals(e.drivePath, path)) return;   // 즐겨찾기와 자주 쓰는 폴더가 겹치면 한 번만
+    Entry e;
+    e.isDrive = true;
+    e.place = place;
+    e.rank = rank;
+    e.drivePath = util::Normalize(path);
+    e.name = name;
+    e.attrs = FILE_ATTRIBUTE_DIRECTORY;
+    e.mtime = d.ftLastWriteTime;
+    L.items.push_back(std::move(e));
+}
 
 static Listing ReadDrives() {
     Listing L;
     L.path = kDrivesPath;
+    UINT oldMode = SetErrorMode(SEM_FAILCRITICALERRORS);
+    std::vector<std::wstring> favs;
+    { std::lock_guard<std::mutex> lk(g_favMu); favs = g_favorites; }
+    int rank = 0;
+    for (auto& f : favs) {
+        // 네트워크 경로는 응답이 없을 수 있어 확인 없이 이름만
+        bool net = f.size() >= 2 && f[0] == L'\\' && f[1] == L'\\';
+        if (net) {
+            Entry e; e.isDrive = true; e.place = 1; e.rank = ++rank; e.drivePath = f; e.attrs = FILE_ATTRIBUTE_DIRECTORY;
+            e.name = util::FileName(f).empty() ? f : util::FileName(f);
+            L.items.push_back(std::move(e));
+        } else AddPlace(L, DisplayName(f), f, 1, ++rank);
+    }
+    rank = 100;
+    for (auto& k : KnownFolders()) AddPlace(L, k.first, k.second, 2, ++rank);
+    SetErrorMode(oldMode);
     DWORD mask = GetLogicalDrives();
     for (int i = 0; i < 26; ++i) {
         if (!(mask & (1u << i))) continue;
@@ -36,6 +93,7 @@ static Listing ReadDrives() {
         }
         e.name = lab + L" (" + e.drivePath.substr(0, 2) + L")";
         e.size = e.total;
+        e.rank = 1000 + i;
         L.items.push_back(std::move(e));
     }
     return L;
@@ -74,7 +132,8 @@ Listing ReadFolder(const std::wstring& path, bool showHidden) {
 
 void SortEntries(std::vector<Entry>& v, int key, bool desc) {
     std::stable_sort(v.begin(), v.end(), [&](const Entry& a, const Entry& b) {
-        if (a.isDrive && b.isDrive) return a.drivePath < b.drivePath;
+        // 내 PC: 즐겨찾기 → 자주 쓰는 폴더 → 드라이브 순 (정렬 기준과 관계없이 고정)
+        if (a.isDrive && b.isDrive) return a.rank != b.rank ? a.rank < b.rank : a.drivePath < b.drivePath;
         bool ad = a.isDir(), bd = b.isDir();
         if (ad != bd) return ad; // 폴더 먼저
         int c = 0;

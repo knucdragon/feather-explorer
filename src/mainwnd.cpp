@@ -3,6 +3,7 @@
 #include "settings.h"
 #include "integration.h"
 #include <cmath>
+#include <map>
 
 using namespace gfx;
 
@@ -71,6 +72,7 @@ bool MainWindow::Create(bool startHidden) {
     fStatus_ = Format(12.f);
     fStatusB_ = Format(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     ops_.Init(hwnd_);
+    SetFavoriteFolders(s.favorites);
     for (auto& p : panes_) if (!p->Create(hwnd_)) return false;
     for (int i = 0; i < 2; ++i) panes_[i]->LoadFrom(s.pane[i]);
     active_ = s.dual ? s.activePane : 0;
@@ -193,7 +195,12 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
         int dirs = 0, files = 0;
         uint64_t bytes = 0;
         for (auto& e : t->items) { if (e.isDir()) ++dirs; else { ++files; bytes += e.size; } }
-        if (IsDrivesPath(t->path)) left = L"드라이브 " + std::to_wstring(t->items.size()) + L"개";
+        if (IsDrivesPath(t->path)) {
+            int favs = 0, places = 0, drives = 0;
+            for (auto& e : t->items) { if (e.place == 1) ++favs; else if (e.place == 2) ++places; else ++drives; }
+            left = (favs ? L"즐겨찾기 " + std::to_wstring(favs) + L" · " : L"") + L"자주 쓰는 폴더 " + std::to_wstring(places) +
+                   L" · 드라이브 " + std::to_wstring(drives);
+        }
         else left = L"폴더 " + std::to_wstring(dirs) + L" · 파일 " + std::to_wstring(files) + L" (" + util::FormatSize(bytes) + L")";
         if (!t->filter.empty()) left += L"  · 전체 " + std::to_wstring(t->all.size()) + L"개 중 거름";
         int sel = p.List().SelectedCount();
@@ -292,7 +299,8 @@ bool MainWindow::ListKey(FileList* l, UINT vk, bool ctrl, bool shift, bool alt) 
     if (!t) return false;
     bool none = !ctrl && !shift && !alt;
     // 탭
-    if (ctrl && !alt && vk == 'T') { p.NewTab(p.Path()); return true; }
+    if (ctrl && !shift && !alt && vk == 'T') { p.NewTab(p.Path()); return true; }
+    if (ctrl && shift && !alt && vk == 'T') { if (!p.ReopenClosedTab()) Toast(L"21A9", L"다시 열 탭이 없음"); return true; }
     if (ctrl && !alt && vk == 'W') { p.CloseTab(p.ActiveIndex()); return true; }
     if (ctrl && vk == VK_TAB) { int n = p.TabCount(); p.ActivateTab((p.ActiveIndex() + (shift ? n - 1 : 1)) % n); return true; }
     if (ctrl && !shift && !alt && vk >= '1' && vk <= '9') { int i = vk == '9' ? p.TabCount() - 1 : (int)(vk - '1'); if (i < p.TabCount()) p.ActivateTab(i); return true; }
@@ -308,6 +316,13 @@ bool MainWindow::ListKey(FileList* l, UINT vk, bool ctrl, bool shift, bool alt) 
     if ((ctrl && !shift && !alt && vk == 'F') || (none && vk == VK_F3)) { if (!IsDrivesPath(p.Path())) p.Address().BeginFilter(); return true; }
     if (none && vk == VK_ESCAPE && !p.Filter().empty()) { p.SetFilter(L""); Toast(L"1F50D", L"거르기를 그만둠"); return true; }
     if (ctrl && vk == VK_RETURN) { for (int i : L.TargetIndexes()) ListOpenNewTab(l, i); return true; }
+    // 되돌리기·즐겨찾기
+    if (ctrl && !shift && !alt && vk == 'Z') { Undo(); return true; }
+    if (ctrl && !shift && !alt && vk == 'D') {
+        if (!IsDrivesPath(p.Path())) ToggleFavorite(p.Path());
+        else { auto v = L.TargetIndexes(); if (!v.empty()) ToggleFavorite(L.FullPath(v.front())); }
+        return true;
+    }
     // 파일 작업
     if (none && vk == VK_F2) { auto v = L.TargetIndexes(); if (!v.empty()) L.BeginRename(v.front()); return true; }
     if (vk == VK_DELETE && !ctrl && !alt) { DeleteSelected(shift); return true; }
@@ -349,8 +364,19 @@ void MainWindow::ListContextMenu(FileList* l, POINT pt, bool onItem, bool extend
         bool firstIsDir = t->items[idx[0]].isDir();
         bool singleFolder = idx.size() == 1 && firstIsDir;
         std::wstring first = paths[0];
-        shell::Ctx r = shell::ItemMenu(l->hwnd(), paths, pt, extended, singleFolder);
+        bool inPC = IsDrivesPath(t->path);
+        bool anyDrive = false;
+        for (int i : idx) if (t->items[i].isDrive && !t->items[i].place) anyDrive = true;
+        std::wstring fav = singleFolder ? (Cfg().IsFavorite(first) ? L"⭐ 즐겨찾기에서 빼기" : L"⭐ 즐겨찾기에 추가") : L"";
+        shell::Ctx r = shell::ItemMenu(l->hwnd(), paths, pt, extended, singleFolder, fav);
+        // 내 PC에서는 드라이브·자주 쓰는 폴더 자체를 지우거나 옮기지 않음 ('삭제'는 즐겨찾기에서 빼기로)
+        if (inPC) {
+            if (r == shell::Ctx::Delete) { RemoveFavorites(paths); return; }
+            if (r == shell::Ctx::Cut || r == shell::Ctx::Rename || r == shell::Ctx::MoveTo ||
+                (anyDrive && (r == shell::Ctx::Copy || r == shell::Ctx::CopyTo))) { MessageBeep(MB_ICONWARNING); return; }
+        }
         switch (r) {
+        case shell::Ctx::Favorite: ToggleFavorite(first); break;
         case shell::Ctx::Open: OpenPath(p, first, firstIsDir, false); break;
         case shell::Ctx::OpenNewTab: OpenPath(p, first, firstIsDir, true); break;
         case shell::Ctx::Rename: if (p.ShowsPath(util::Parent(first))) l->BeginRenameName(util::FileName(first)); break;
@@ -362,9 +388,11 @@ void MainWindow::ListContextMenu(FileList* l, POINT pt, bool onItem, bool extend
         default: break;
         }
     } else if (!IsDrivesPath(t->path)) {
-        shell::Ctx r = shell::BackgroundMenu(l->hwnd(), t->path, pt, extended);
+        std::wstring fav = Cfg().IsFavorite(t->path) ? L"⭐ 이 폴더를 즐겨찾기에서 빼기" : L"⭐ 이 폴더를 즐겨찾기에 추가";
+        shell::Ctx r = shell::BackgroundMenu(l->hwnd(), t->path, pt, extended, fav);
         if (r == shell::Ctx::Paste) Paste();
         else if (r == shell::Ctx::NewFolder) NewFolder();
+        else if (r == shell::Ctx::Favorite) ToggleFavorite(t->path);
     }
 }
 
@@ -374,6 +402,7 @@ void MainWindow::ListRename(FileList* l, const std::wstring& from, const std::ws
     // 잘못된 이름이면 친 글자를 그대로 둔 채 다시 고치게 함
     auto reopen = [&]() { if (p.ShowsPath(dir)) l->BeginRenameName(oldName, newNameRaw); };
     std::wstring newName = util::Trim(newNameRaw);
+    if (newName == oldName) return;   // 끝 공백만 바뀐 경우 등 실제로 바뀐 것이 없음
     std::wstring why = util::ValidateName(newName);
     if (!why.empty()) { ui::Info(hwnd_, L"이름을 바꿀 수 없음", why, true, L"270F"); reopen(); return; }
     std::wstring to = util::Join(dir, newName);
@@ -398,6 +427,17 @@ void MainWindow::ListRename(FileList* l, const std::wstring& from, const std::ws
         return;
     }
     if (p.ShowsPath(dir)) p.SelectNamesAfterReload({newName}, newName);
+    if (Cfg().IsFavorite(from)) { ToggleFavorite(from); ToggleFavorite(to); }   // 즐겨찾기 폴더 이름도 따라감
+    // 방금 만든 새 폴더의 이름을 정한 것이면 '새 폴더 만들기' 하나로 되돌림 (Ctrl+Z 한 번에 폴더째 없앰)
+    if (!undo_.empty() && undo_.back().kind == UndoAction::Kind::NewFolder && util::PathEquals(undo_.back().items[0].first, from)) {
+        undo_.back().items[0].first = to;
+        return;
+    }
+    UndoAction a;
+    a.kind = UndoAction::Kind::Rename;
+    a.items.push_back({from, to});
+    PushUndo(std::move(a));
+    Toast(L"270F", L"이름을 바꿈 · Ctrl+Z로 되돌리기");
 }
 
 void MainWindow::ListDrop(FileList* l, const std::vector<std::wstring>& files, const std::wstring& targetDir, DWORD effect) {
@@ -412,7 +452,8 @@ void MainWindow::ListDrop(FileList* l, const std::vector<std::wstring>& files, c
 }
 
 // ── 명령 ──
-void MainWindow::StartJob(ops::Kind kind, std::vector<std::wstring> sources, const std::wstring& dest, bool fromCut) {
+void MainWindow::StartJob(ops::Kind kind, std::vector<std::wstring> sources, const std::wstring& dest, bool fromCut, bool recordUndo,
+                          std::function<void()> after) {
     if (sources.empty()) return;
     ops::Request req;
     req.kind = kind;
@@ -421,7 +462,23 @@ void MainWindow::StartJob(ops::Kind kind, std::vector<std::wstring> sources, con
     std::wstring why = ops::Precheck(req);
     if (!why.empty()) { ui::Info(hwnd_, L"작업을 시작할 수 없음", why, true); return; }
     std::vector<std::wstring> pasted = fromCut ? req.sources : std::vector<std::wstring>{};
-    ops_.Start(std::move(req), [this, fromCut, pasted](const ops::Result& r, const ops::Request& q) {
+    ops_.Start(std::move(req), [this, fromCut, pasted, recordUndo, after](const ops::Result& r, const ops::Request& q) {
+        if (after) after();
+        // 되돌리기 기록 (새로 생긴 것·휴지통으로 간 것만)
+        bool undoable = false;
+        if (recordUndo && r.fatal.empty()) {
+            UndoAction a;
+            a.when = r.started;
+            if ((q.kind == ops::Kind::Copy || q.kind == ops::Kind::Move) && !r.created.empty()) {
+                a.kind = q.kind == ops::Kind::Copy ? UndoAction::Kind::Copy : UndoAction::Kind::Move;
+                a.items = r.created;
+            } else if (q.kind == ops::Kind::Recycle && r.itemsDone > 0) {
+                a.kind = UndoAction::Kind::Recycle;
+                for (auto& s : q.sources)
+                    if (GetFileAttributesW(util::LongPath(s).c_str()) == INVALID_FILE_ATTRIBUTES) a.items.push_back({util::Normalize(s), L""});
+            }
+            if (!a.items.empty()) { PushUndo(std::move(a)); undoable = true; }
+        }
         if ((q.kind == ops::Kind::Copy || q.kind == ops::Kind::Move) && !q.destDir.empty()) {
             std::vector<std::wstring> names;
             for (auto& tp : r.topLevelTargets) if (util::PathEquals(util::Parent(tp), q.destDir)) names.push_back(util::FileName(tp));
@@ -443,6 +500,7 @@ void MainWindow::StartJob(ops::Kind kind, std::vector<std::wstring> sources, con
             if (r.aborted) { t = L"작업을 멈춤 · 처리한 " + std::to_wstring(r.itemsDone) + L"개는 그대로 둠"; e = L"26D4"; }
             if (r.skipped) t += L" · 건너뜀 " + std::to_wstring(r.skipped) + L"개";
             if (!r.failures.empty()) t += L" · 못 한 것 " + std::to_wstring(r.failures.size()) + L"개";
+            if (undoable) t += L" · Ctrl+Z로 되돌리기";
             Toast(e, t);
         }
         Invalidate();
@@ -483,7 +541,9 @@ void MainWindow::CopyMoveToFolder(bool move, std::vector<std::wstring> paths) {
 void MainWindow::DeleteSelected(bool permanent) {
     Pane& p = Active();
     TabState* t = p.Active();
-    if (!t || IsDrivesPath(t->path)) return;
+    if (!t) return;
+    // 내 PC: 드라이브·폴더는 지우지 않고, 즐겨찾기만 목록에서 뺌
+    if (IsDrivesPath(t->path)) { RemoveFavorites(SelectedPaths(p)); return; }
     // 선택한 것이 없으면 아무것도 지우지 않음 (포커스만 있는 항목은 지우지 않음)
     // 지운 뒤에는 같은 자리(다음 항목)에 포커스가 남음
     DeletePaths(SelectedPaths(p), permanent);
@@ -528,6 +588,10 @@ void MainWindow::NewFolder() {
     }
     p.pendingRename = name;
     p.SelectNamesAfterReload({name}, name);
+    UndoAction a;
+    a.kind = UndoAction::Kind::NewFolder;
+    a.items.push_back({util::Join(p.Path(), name), L""});
+    PushUndo(std::move(a));
 }
 
 void MainWindow::ClipboardPut(bool cut, std::vector<std::wstring> paths) {
@@ -613,6 +677,147 @@ void MainWindow::Toast(const wchar_t* emoji, const std::wstring& text) {
     Invalidate();
 }
 
+// ── 되돌리기 ──
+std::wstring MainWindow::UndoAction::Label() const {
+    switch (kind) {
+    case Kind::Rename: return L"이름 바꾸기";
+    case Kind::NewFolder: return L"새 폴더 만들기";
+    case Kind::Copy: return std::to_wstring(items.size()) + L"개 복사";
+    case Kind::Move: return std::to_wstring(items.size()) + L"개 옮기기";
+    case Kind::Recycle: return std::to_wstring(items.size()) + L"개 휴지통으로 보내기";
+    }
+    return L"";
+}
+
+void MainWindow::PushUndo(UndoAction a) {
+    undo_.push_back(std::move(a));
+    if (undo_.size() > 30) undo_.erase(undo_.begin());
+}
+
+void MainWindow::SelectAfterReload(const std::vector<std::wstring>& paths) {
+    std::map<std::wstring, std::pair<std::wstring, std::vector<std::wstring>>> byDir;
+    for (auto& f : paths) { auto& g = byDir[util::Lower(util::Parent(f))]; g.first = util::Parent(f); g.second.push_back(util::FileName(f)); }
+    for (auto& p : panes_)
+        for (auto& [k, g] : byDir)
+            if (p->ShowsPath(g.first)) { p->SelectNamesAfterReload(g.second, g.second.front()); break; }
+}
+
+void MainWindow::Undo() {
+    if (undo_.empty()) { Toast(L"21A9", L"되돌릴 작업이 없음"); return; }
+    UndoAction a = std::move(undo_.back());
+    undo_.pop_back();
+    auto exists = [](const std::wstring& p) { return GetFileAttributesW(util::LongPath(p).c_str()) != INVALID_FILE_ATTRIBUTES; };
+    switch (a.kind) {
+    case UndoAction::Kind::Rename: {
+        const std::wstring& from = a.items[0].first;
+        const std::wstring& to = a.items[0].second;
+        bool caseOnly = CompareStringOrdinal(from.c_str(), -1, to.c_str(), -1, TRUE) == CSTR_EQUAL;
+        if (!exists(to)) { ui::Info(hwnd_, L"되돌릴 수 없음", L"'" + util::FileName(to) + L"'을(를) 찾을 수 없음. 그사이 옮기거나 지웠을 수 있음.", true, L"21A9"); return; }
+        if (!caseOnly && exists(from)) { ui::Info(hwnd_, L"되돌릴 수 없음", L"'" + util::FileName(from) + L"'이(가) 이미 있어 원래 이름으로 바꿀 수 없음.", true, L"21A9"); return; }
+        if (!MoveFileExW(util::LongPath(to).c_str(), util::LongPath(from).c_str(), 0)) {
+            ui::Info(hwnd_, L"되돌리지 못함", util::ErrorText(GetLastError()), true, L"21A9");
+            return;
+        }
+        if (Cfg().IsFavorite(to)) { ToggleFavorite(to); ToggleFavorite(from); }
+        SelectAfterReload({from});
+        Toast(L"21A9", L"이름을 '" + util::FileName(from) + L"'(으)로 되돌림");
+        return;
+    }
+    case UndoAction::Kind::NewFolder: {
+        const std::wstring& dir = a.items[0].first;
+        if (!exists(dir)) { Toast(L"21A9", L"새 폴더가 이미 없음"); return; }
+        // 비어 있을 때만 지움 (그사이 넣은 파일이 사라지지 않도록)
+        if (!RemoveDirectoryW(util::LongPath(dir).c_str())) {
+            DWORD err = GetLastError();
+            if (err == ERROR_DIR_NOT_EMPTY) ui::Info(hwnd_, L"새 폴더를 지우지 않음", L"'" + util::FileName(dir) + L"' 안에 항목이 생겨 그대로 둠.", false, L"21A9");
+            else ui::Info(hwnd_, L"되돌리지 못함", util::ErrorText(err), true, L"21A9");
+            return;
+        }
+        Toast(L"21A9", L"'" + util::FileName(dir) + L"' 만들기를 되돌림");
+        return;
+    }
+    case UndoAction::Kind::Copy: {
+        std::vector<std::wstring> targets;
+        for (auto& it : a.items) if (exists(it.second)) targets.push_back(it.second);
+        if (targets.empty()) { ui::Info(hwnd_, L"되돌릴 항목이 없음", L"복사한 항목이 이미 없음.", false, L"21A9"); return; }
+        std::wstring what = targets.size() == 1 ? (L"'" + util::FileName(targets[0]) + L"'") : (std::to_wstring(targets.size()) + L"개 항목");
+        std::wstring warn = ops::RecycleWarning(targets);
+        if (!warn.empty()) {
+            if (!ui::Confirm(hwnd_, L"복사를 되돌릴까요?", L"복사한 " + what + L"을(를) 지움.\n" + warn + L"\n원본은 그대로 남음.", L"영구 삭제", true, L"21A9")) {
+                undo_.push_back(std::move(a));
+                return;
+            }
+            StartJob(ops::Kind::Delete, targets, L"", false, false);
+        } else {
+            if (!ui::Confirm(hwnd_, L"복사를 되돌릴까요?", L"복사한 " + what + L"을(를) 휴지통으로 보냄.\n원본은 그대로 남음.", L"휴지통으로 보내기", false, L"21A9")) {
+                undo_.push_back(std::move(a));
+                return;
+            }
+            StartJob(ops::Kind::Recycle, targets, L"", false, false);
+        }
+        return;
+    }
+    case UndoAction::Kind::Move: {
+        // 원래 폴더별로 되돌려 옮김. 옮길 때 이름이 바뀌었던 것(같은 이름이 있어 '(2)')은 원래 이름으로 돌려놓음
+        struct Group { std::wstring dir; std::vector<std::wstring> srcs; std::vector<std::pair<std::wstring, std::wstring>> renames; };
+        std::map<std::wstring, Group> groups;
+        for (auto& [orig, cur] : a.items) {
+            if (!exists(cur)) continue;
+            Group& g = groups[util::Lower(util::Parent(orig))];
+            g.dir = util::Parent(orig);
+            g.srcs.push_back(cur);
+            if (util::FileName(orig) != util::FileName(cur)) g.renames.push_back({util::Join(g.dir, util::FileName(cur)), orig});
+        }
+        if (groups.empty()) { ui::Info(hwnd_, L"되돌릴 항목이 없음", L"옮긴 항목을 찾을 수 없음. 그사이 옮기거나 지웠을 수 있음.", false, L"21A9"); return; }
+        for (auto& [k, g] : groups) {
+            auto renames = g.renames;
+            StartJob(ops::Kind::Move, g.srcs, g.dir, false, false, [renames]() {
+                for (auto& r : renames)
+                    if (GetFileAttributesW(util::LongPath(r.first).c_str()) != INVALID_FILE_ATTRIBUTES &&
+                        GetFileAttributesW(util::LongPath(r.second).c_str()) == INVALID_FILE_ATTRIBUTES)
+                        MoveFileExW(util::LongPath(r.first).c_str(), util::LongPath(r.second).c_str(), 0);
+            });
+        }
+        return;
+    }
+    case UndoAction::Kind::Recycle: {
+        std::vector<std::wstring> originals;
+        for (auto& it : a.items) originals.push_back(it.first);
+        ops::RestoreResult rr = ops::RestoreRecycled(originals, a.when);
+        if (!rr.restoredPaths.empty()) SelectAfterReload(rr.restoredPaths);
+        if (!rr.failures.empty()) ui::ShowFailures(hwnd_, rr.restored ? L"일부 항목을 되살리지 못함" : L"휴지통에서 되살리지 못함", rr.failures);
+        if (rr.restored) Toast(L"21A9", std::to_wstring(rr.restored) + L"개 항목을 휴지통에서 되살림");
+        return;
+    }
+    }
+}
+
+// ── 즐겨찾기 ──
+void MainWindow::ToggleFavorite(const std::wstring& path) {
+    if (path.empty() || IsDrivesPath(path)) return;
+    if (util::IsDriveRoot(path) && path.size() <= 3) { Toast(L"1F4BB", L"드라이브는 이미 내 PC에 있음"); return; }
+    bool added = Cfg().ToggleFavorite(path);
+    FavoritesChanged();
+    std::wstring name = DisplayName(path);
+    Toast(L"2B50", added ? L"'" + name + L"'을(를) 즐겨찾기에 추가함 · 내 PC 맨 위에 보임" : L"'" + name + L"'을(를) 즐겨찾기에서 뺌");
+}
+
+void MainWindow::RemoveFavorites(const std::vector<std::wstring>& paths) {
+    if (paths.empty()) return;
+    int n = 0;
+    for (auto& f : paths) if (Cfg().IsFavorite(f)) { Cfg().ToggleFavorite(f); ++n; }
+    if (!n) { MessageBeep(MB_ICONWARNING); Toast(L"1F4BB", L"내 PC의 드라이브·폴더는 여기서 지울 수 없음"); return; }
+    FavoritesChanged();
+    Toast(L"2B50", std::to_wstring(n) + L"개를 즐겨찾기에서 뺌");
+}
+
+void MainWindow::FavoritesChanged() {
+    SetFavoriteFolders(Cfg().favorites);
+    for (auto& p : panes_) if (IsDrivesPath(p->Path())) p->Refresh(true);
+    SaveState();
+    Invalidate();
+}
+
 void MainWindow::ToggleWinE() {
     bool on = !integration::IsWinEHookOn();
     if (integration::SetWinEHook(on)) Cfg().winEHook = on;
@@ -663,6 +868,18 @@ std::vector<ui::MenuItem> MainWindow::AppMenuItems() {
     item(3, L"1F4CB", L"폴더로 복사…", L"Ctrl+Shift+F7");
     item(4, L"1F69A", L"폴더로 이동…", L"Ctrl+Shift+F8");
     item(5, L"1F50D", L"이 폴더에서 거르기", L"Ctrl+F");
+    {
+        ui::MenuItem m; m.id = 6; m.emoji = L"21A9"; m.hint = L"Ctrl+Z";
+        m.text = undo_.empty() ? L"되돌리기" : L"되돌리기 · " + undo_.back().Label();
+        m.disabled = undo_.empty();
+        v.push_back(m);
+    }
+    {
+        bool pc = !t || IsDrivesPath(t->path);
+        ui::MenuItem m; m.id = 7; m.emoji = L"2B50"; m.hint = L"Ctrl+D"; m.disabled = pc;
+        m.text = (!pc && Cfg().IsFavorite(t->path)) ? L"이 폴더를 즐겨찾기에서 빼기" : L"이 폴더를 즐겨찾기에 추가";
+        v.push_back(m);
+    }
     v.push_back(ui::MenuItem::Sep());
     v.push_back(ui::MenuItem::Head(L"보기"));
     radio(10, L"여러 열 목록", t && t->viewMode == 0, L"Ctrl+Shift+5");
@@ -694,6 +911,8 @@ void MainWindow::RunAppMenuCommand(int cmd) {
     case 3: CopyMoveToFolder(false); break;
     case 4: CopyMoveToFolder(true); break;
     case 5: if (!IsDrivesPath(Active().Path())) Active().Address().BeginFilter(); break;
+    case 6: Undo(); return;
+    case 7: if (!IsDrivesPath(Active().Path())) ToggleFavorite(Active().Path()); return;
     case 10: SetView(0); break;
     case 11: SetView(1); break;
     case 12: ToggleHidden(); break;
@@ -794,6 +1013,7 @@ void MainWindow::HandleCommandLine(const std::wstring& cmdline, bool fromOther) 
 }
 
 void MainWindow::SaveState() {
+    if (shotMode_) return;
     Settings& s = Cfg();
     WINDOWPLACEMENT wp{sizeof(wp)};
     if (GetWindowPlacement(hwnd_, &wp)) {
@@ -1047,6 +1267,7 @@ static void WriteSample(const std::wstring& path, size_t size) {
 }
 
 void MainWindow::RunShots(const std::wstring& dir) {
+    shotMode_ = true;
     CreateDirectoryW(dir.c_str(), nullptr);
     wchar_t tmp[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
@@ -1144,5 +1365,13 @@ void MainWindow::RunShots(const std::wstring& dir) {
     Pump(600);
     CaptureWindowPng(hwnd_, util::Join(dir, L"8-filter-light.png"));
     panes_[0]->SetFilter(L"");
+
+    // 내 PC 첫 화면: 즐겨찾기 → 자주 쓰는 폴더 → 드라이브
+    ToggleFavorite(root);
+    panes_[0]->ActivateTab(1);
+    Pump(900);
+    SetFocus(panes_[0]->List().hwnd());
+    Pump(300);
+    CaptureWindowPng(hwnd_, util::Join(dir, L"9-mypc-light.png"));
     Cfg().theme = 0;
 }

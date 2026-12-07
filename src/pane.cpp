@@ -183,7 +183,10 @@ LRESULT TabBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         std::vector<ui::MenuItem> items;
         ui::MenuItem m;
         m.id = 1; m.emoji = L"1F5C2"; m.text = L"새 탭"; m.hint = L"Ctrl+T"; items.push_back(m);
+        m = {}; m.id = 4; m.emoji = L"21A9"; m.text = L"닫은 탭 다시 열기"; m.hint = L"Ctrl+Shift+T"; m.disabled = !pane_->HasClosedTabs();
+        items.push_back(m);
         if (h >= 0) {
+            items.push_back(ui::MenuItem::Sep());
             m = {}; m.id = 2; m.emoji = L"274C"; m.text = L"탭 닫기"; m.hint = L"Ctrl+W"; m.disabled = pane_->TabCount() <= 1; items.push_back(m);
             m = {}; m.id = 3; m.text = L"다른 탭 모두 닫기"; m.disabled = pane_->TabCount() <= 1; items.push_back(m);
         }
@@ -193,6 +196,7 @@ LRESULT TabBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (cmd == 1) pane_->NewTab(h >= 0 ? pane_->TabAt(h)->path : pane_->Path());
         else if (cmd == 2) pane_->CloseTab(h);
         else if (cmd == 3) pane_->CloseOtherTabs(h);
+        else if (cmd == 4) pane_->ReopenClosedTab();
         return 0;
     }
     }
@@ -318,6 +322,19 @@ void AddressBar::ShowChildrenMenu(const std::wstring& path, float x) {
     std::vector<std::wstring> targets;
     std::vector<ui::MenuItem> items;
     if (IsDrivesPath(path)) {
+        // 즐겨찾기 → 자주 쓰는 폴더 → 드라이브
+        for (auto& f : Cfg().favorites) {
+            targets.push_back(f);
+            ui::MenuItem m; m.id = (int)targets.size(); m.emoji = L"2B50"; m.text = DisplayName(f);
+            items.push_back(m);
+        }
+        if (!items.empty()) items.push_back(ui::MenuItem::Sep());
+        for (auto& k : KnownFolders()) {
+            targets.push_back(k.second);
+            ui::MenuItem m; m.id = (int)targets.size(); m.emoji = L"1F4C1"; m.text = k.first;
+            items.push_back(m);
+        }
+        items.push_back(ui::MenuItem::Sep());
         // 네트워크·이동식 드라이브는 이름만 (응답 없는 드라이브 때문에 화면이 멈추지 않도록)
         DWORD mask = GetLogicalDrives();
         for (int i = 0; i < 26; ++i) {
@@ -345,6 +362,29 @@ void AddressBar::ShowChildrenMenu(const std::wstring& path, float x) {
     ClientToScreen(hwnd_, &pt);
     int cmd = ui::PopupMenu(hwnd_, pt, items);
     if (cmd > 0 && cmd <= (int)targets.size()) pane_->Navigate(targets[cmd - 1]);
+}
+
+void AddressBar::ShowHistoryMenu(bool back) {
+    TabState* t = pane_->Active();
+    if (!t) return;
+    const auto& v = back ? t->back : t->fwd;
+    if (v.empty()) return;
+    std::vector<ui::MenuItem> items;
+    int n = std::min<int>((int)v.size(), 20);
+    for (int i = 0; i < n; ++i) {
+        const std::wstring& p = v[v.size() - 1 - i];   // 가까운 곳부터
+        ui::MenuItem m;
+        m.id = i + 1;
+        m.emoji = TabEmoji(p);
+        m.text = DisplayName(p);
+        if (!IsDrivesPath(p) && !util::IsDriveRoot(p)) m.hint = DisplayName(util::Parent(p));
+        items.push_back(m);
+    }
+    POINT pt{PxI(6 + (back ? 0 : 30.f)), PxI(ClientH() - 4)};
+    ClientToScreen(hwnd_, &pt);
+    int cmd = ui::PopupMenu(hwnd_, pt, items);
+    if (cmd > 0) { if (back) pane_->JumpBack(cmd); else pane_->JumpForward(cmd); }
+    SetFocus(pane_->List().hwnd());
 }
 
 HWND AddressBar::MakeEdit(const std::wstring& text) {
@@ -544,6 +584,13 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_RBUTTONUP: {
+        // 뒤로·앞으로 단추 위: 지나온 폴더 목록에서 바로 고르기
+        float rx = Dip(GET_X_LPARAM(lp));
+        if (rx < startX_) {
+            int b = (int)((rx - 6) / 30.f);
+            if (b == 0 || b == 1) ShowHistoryMenu(b == 0);
+            return 0;
+        }
         std::vector<ui::MenuItem> items;
         ui::MenuItem m;
         m.id = 1; m.emoji = L"1F4CB"; m.text = L"주소 복사"; m.disabled = IsDrivesPath(pane_->Path()); items.push_back(m);
@@ -585,6 +632,17 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
 }
 
 // ════════════════ Pane ════════════════
+// 네트워크 경로는 시작할 때 확인하지 않음 (응답 없는 서버 때문에 늦게 열리지 않도록)
+static bool IsSlowPath(const std::wstring& p) {
+    if (p.size() >= 2 && (p[0] == L'\\' || p[0] == L'/') && (p[1] == L'\\' || p[1] == L'/')) return true;
+    if (p.size() >= 2 && p[1] == L':') {
+        wchar_t root[4] = {p[0], L':', L'\\', 0};
+        return GetDriveTypeW(root) == DRIVE_REMOTE;
+    }
+    return false;
+}
+
+
 bool Pane::Create(HWND parent) {
     return tabs_bar_.Create(parent) && addr_.Create(parent) && list_.Create(parent);
 }
@@ -662,23 +720,28 @@ void Pane::Navigate(const std::wstring& rawPath, bool addHistory, const std::wst
     host_->PaneChanged(this);
 }
 
-void Pane::Back() {
+void Pane::JumpBack(int steps) {
     TabState* t = Active();
-    if (!t || t->back.empty()) return;
-    std::wstring cur = t->path, to = t->back.back();
-    t->back.pop_back();
+    if (!t || steps < 1 || steps > (int)t->back.size()) return;
+    std::wstring cur = t->path;
+    // 건너뛴 곳들은 앞으로 기록에 차례대로 쌓아 둠 (앞으로 가기로 다시 갈 수 있게)
     t->fwd.push_back(cur);
-    std::wstring focus = (!IsDrivesPath(cur) && util::PathEquals(util::Parent(cur), to)) ? util::FileName(cur) : L"";
-    if (IsDrivesPath(to) && util::IsDriveRoot(cur)) focus = DisplayName(cur);
+    for (int i = 1; i < steps; ++i) { t->fwd.push_back(t->back.back()); t->back.pop_back(); }
+    std::wstring to = t->back.back();
+    t->back.pop_back();
+    std::wstring from = t->fwd.back();   // 바로 직전에 있던 곳 (상위 폴더로 돌아가면 그 폴더에 포커스)
+    std::wstring focus = (!IsDrivesPath(from) && util::PathEquals(util::Parent(from), to)) ? util::FileName(from) : L"";
+    if (IsDrivesPath(to) && util::IsDriveRoot(from)) focus = DisplayName(from);
     Navigate(to, false, focus);
 }
 
-void Pane::Forward() {
+void Pane::JumpForward(int steps) {
     TabState* t = Active();
-    if (!t || t->fwd.empty()) return;
+    if (!t || steps < 1 || steps > (int)t->fwd.size()) return;
+    t->back.push_back(t->path);
+    for (int i = 1; i < steps; ++i) { t->back.push_back(t->fwd.back()); t->fwd.pop_back(); }
     std::wstring to = t->fwd.back();
     t->fwd.pop_back();
-    t->back.push_back(t->path);
     Navigate(to, false);
 }
 
@@ -874,9 +937,29 @@ void Pane::NewTab(const std::wstring& pathIn, bool activate) {
     }
 }
 
+void Pane::RememberClosed(const std::wstring& path) {
+    if (path.empty()) return;
+    closed_.push_back(path);
+    if (closed_.size() > 20) closed_.erase(closed_.begin());
+}
+
+bool Pane::ReopenClosedTab() {
+    if (closed_.empty()) return false;
+    std::wstring p = closed_.back();
+    closed_.pop_back();
+    // 그사이 지워진 폴더면 남아 있는 가장 가까운 상위 폴더로
+    if (!IsDrivesPath(p) && !IsSlowPath(p)) {
+        while (!p.empty() && GetFileAttributesW(util::LongPath(p).c_str()) == INVALID_FILE_ATTRIBUTES) p = util::Parent(p);
+        if (p.empty()) p = kDrivesPath;
+    }
+    NewTab(p);
+    return true;
+}
+
 void Pane::CloseTab(int i) {
     if (tabs_.size() <= 1 || i < 0 || i >= (int)tabs_.size()) return;
     TabState* before = Active();
+    RememberClosed(tabs_[i]->path);
     tabs_.erase(tabs_.begin() + i);
     if (active_ >= (int)tabs_.size()) active_ = (int)tabs_.size() - 1;
     else if (i < active_) active_--;
@@ -887,6 +970,7 @@ void Pane::CloseTab(int i) {
 void Pane::CloseOtherTabs(int keep) {
     if (keep < 0 || keep >= (int)tabs_.size()) return;
     TabState* before = Active();
+    for (int i = 0; i < (int)tabs_.size(); ++i) if (i != keep) RememberClosed(tabs_[i]->path);
     auto k = std::move(tabs_[keep]);
     tabs_.clear();
     tabs_.push_back(std::move(k));
@@ -921,16 +1005,6 @@ void Pane::SaveTo(PaneSettings& ps) const {
         ps.sortKey = tabs_[active_]->sortKey;
         ps.sortDesc = tabs_[active_]->sortDesc;
     }
-}
-
-// 네트워크 경로는 시작할 때 확인하지 않음 (응답 없는 서버 때문에 늦게 열리지 않도록)
-static bool IsSlowPath(const std::wstring& p) {
-    if (p.size() >= 2 && (p[0] == L'\\' || p[0] == L'/') && (p[1] == L'\\' || p[1] == L'/')) return true;
-    if (p.size() >= 2 && p[1] == L':') {
-        wchar_t root[4] = {p[0], L':', L'\\', 0};
-        return GetDriveTypeW(root) == DRIVE_REMOTE;
-    }
-    return false;
 }
 
 void Pane::LoadFrom(const PaneSettings& ps) {

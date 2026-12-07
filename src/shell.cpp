@@ -188,11 +188,16 @@ static std::wstring VerbOf(IContextMenu* cm, UINT cmd) {
 }
 
 constexpr UINT kFirst = 100, kLast = 0x7FFF;
-constexpr UINT kOurNewTab = 1, kOurCopyTo = 2, kOurMoveTo = 3;
+constexpr UINT kOurNewTab = 1, kOurCopyTo = 2, kOurMoveTo = 3, kOurFavorite = 4;
 
-static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool singleFolder, bool background, const std::wstring& folder) {
+static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool singleFolder, bool background, const std::wstring& folder,
+                   const std::wstring& favText) {
     HMENU menu = CreatePopupMenu();
     UINT flags = CMF_NORMAL | CMF_CANRENAME | (extended ? CMF_EXTENDEDVERBS : 0);
+    if (!favText.empty()) {
+        AppendMenuW(menu, MF_STRING, kOurFavorite, favText.c_str());
+        if (background) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    }
     if (!background) {
         if (singleFolder) AppendMenuW(menu, MF_STRING, kOurNewTab, L"새 탭으로 열기");
         AppendMenuW(menu, MF_STRING, kOurCopyTo, L"폴더로 복사…");
@@ -209,6 +214,7 @@ static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool s
     g_cm3 = nullptr; g_cm2 = nullptr;
     Ctx result = Ctx::None;
     if (cmd == kOurNewTab) result = Ctx::OpenNewTab;
+    else if (cmd == kOurFavorite) result = Ctx::Favorite;
     else if (cmd == kOurCopyTo) result = Ctx::CopyTo;
     else if (cmd == kOurMoveTo) result = Ctx::MoveTo;
     else if (cmd >= kFirst) {
@@ -240,13 +246,13 @@ static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool s
     return result;
 }
 
-Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT pt, bool extended, bool singleFolder) {
+Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT pt, bool extended, bool singleFolder, const std::wstring& favText) {
     Items it;
     if (!it.Init(paths)) return Ctx::None;
     Com<IContextMenu> cm;
     if (FAILED(it.parent->GetUIObjectOf(owner, (UINT)it.kids.size(), it.kids.data(), IID_IContextMenu, nullptr, cm.PutVoid())))
         return Ctx::None;
-    return RunMenu(owner, cm.Get(), pt, extended, singleFolder, false, util::Parent(paths[0]));
+    return RunMenu(owner, cm.Get(), pt, extended, singleFolder, false, util::Parent(paths[0]), favText);
 }
 
 static Com<IShellFolder> FolderOf(const std::wstring& folder) {
@@ -259,12 +265,12 @@ static Com<IShellFolder> FolderOf(const std::wstring& folder) {
     return sf;
 }
 
-Ctx BackgroundMenu(HWND owner, const std::wstring& folder, POINT pt, bool extended) {
+Ctx BackgroundMenu(HWND owner, const std::wstring& folder, POINT pt, bool extended, const std::wstring& favText) {
     Com<IShellFolder> sf = FolderOf(folder);
     if (!sf) return Ctx::None;
     Com<IContextMenu> cm;
     if (FAILED(sf->CreateViewObject(owner, IID_IContextMenu, cm.PutVoid()))) return Ctx::None;
-    return RunMenu(owner, cm.Get(), pt, extended, false, true, folder);
+    return RunMenu(owner, cm.Get(), pt, extended, false, true, folder, favText);
 }
 
 bool InvokeFolderVerb(HWND owner, const std::wstring& folder, const char* verb) {
@@ -390,11 +396,11 @@ void ClearClipboardIfCut(const std::vector<std::wstring>& pasted) {
 }
 
 // ── 끌기 ──
-DWORD DoDrag(HWND owner, const std::vector<std::wstring>& paths) {
+DWORD DoDrag(HWND owner, const std::vector<std::wstring>& paths, bool allowMove) {
     Com<IDataObject> obj = DataObjectFor(owner, paths);
     if (!obj) return DROPEFFECT_NONE;
     DWORD eff = DROPEFFECT_NONE;
-    SHDoDragDrop(owner, obj.Get(), nullptr, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &eff);
+    SHDoDragDrop(owner, obj.Get(), nullptr, DROPEFFECT_COPY | (allowMove ? DROPEFFECT_MOVE : 0) | DROPEFFECT_LINK, &eff);
     return eff;
 }
 
@@ -520,6 +526,8 @@ HRESULT DropTarget::Drop(IDataObject* obj, DWORD keys, POINTL pt, DWORD* eff) {
         e = c == 1 ? DROPEFFECT_COPY : c == 2 ? DROPEFFECT_MOVE : c == 3 ? DROPEFFECT_LINK : DROPEFFECT_NONE;
     }
     *eff = e;
+    // 놓을 곳 표시는 여기서 지움 (위에서 대상을 다시 찾느라 표시가 다시 켜졌을 수 있음)
+    if (cb_.hover) cb_.hover({0, 0}, false);
     if (e != DROPEFFECT_NONE && !target.empty() && cb_.drop) {
         auto files = files_;
         cb_.drop(files, target, e);

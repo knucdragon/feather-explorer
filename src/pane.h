@@ -58,6 +58,7 @@ private:
     void BuildCrumbs();
     void EndEdit(bool go);
     void ShowChildrenMenu(const std::wstring& path, float x);
+    void ShowHistoryMenu(bool back);     // 뒤로·앞으로 단추 오른쪽 클릭: 지나온 폴더 목록
     HWND MakeEdit(const std::wstring& text);
     D2D1_RECT_F FilterChip() const;      // 거르는 중 표시 (오른쪽 끝)
     static LRESULT CALLBACK EditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
@@ -100,11 +101,15 @@ public:
     void CloseOtherTabs(int keep);
     void ActivateTab(int i);
     void MoveTab(int from, int to);
+    bool ReopenClosedTab();                    // 마지막에 닫은 탭 다시 열기
+    bool HasClosedTabs() const { return !closed_.empty(); }
 
     // 이동
     void Navigate(const std::wstring& path, bool addHistory = true, const std::wstring& focusName = L"");
-    void Back();
-    void Forward();
+    void Back() { JumpBack(1); }
+    void Forward() { JumpForward(1); }
+    void JumpBack(int steps);                  // 기록 목록에서 고른 곳으로 한 번에
+    void JumpForward(int steps);
     void Up();
     void Refresh(bool keepView = true);
     void OnLoaded(Listing* L);    // 작업 스레드 결과
@@ -132,6 +137,8 @@ private:
     FileList list_;
     std::vector<std::unique_ptr<TabState>> tabs_;
     int active_ = 0;
+    std::vector<std::wstring> closed_;         // 닫은 탭 경로 (최근 것이 뒤, 최대 20개)
+    void RememberClosed(const std::wstring& path);
     DirWatcher watcher_;
     shell::IconLoader icons_;
 };

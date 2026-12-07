@@ -45,9 +45,11 @@ void ShowProperties(HWND owner, const std::vector<std::wstring>& paths);
 std::wstring ResolveLinkToFolder(const std::wstring& lnkPath); // 폴더를 가리키는 바로가기면 그 경로
 
 // ── 우클릭 메뉴 ──
-enum class Ctx { None, Handled, Open, OpenNewTab, Rename, Delete, Cut, Copy, Paste, Properties, NewFolder, CopyTo, MoveTo };
-Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT screenPt, bool extended, bool singleFolder);
-Ctx BackgroundMenu(HWND owner, const std::wstring& folder, POINT screenPt, bool extended);
+enum class Ctx { None, Handled, Open, OpenNewTab, Rename, Delete, Cut, Copy, Paste, Properties, NewFolder, CopyTo, MoveTo, Favorite };
+// favText: 비어 있지 않으면 맨 위에 즐겨찾기 항목('즐겨찾기에 추가' 또는 '즐겨찾기에서 빼기')을 넣음
+Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT screenPt, bool extended, bool singleFolder,
+             const std::wstring& favText = L"");
+Ctx BackgroundMenu(HWND owner, const std::wstring& folder, POINT screenPt, bool extended, const std::wstring& favText = L"");
 // 메뉴가 떠 있는 동안 하위 메뉴 그리기 메시지 전달 (처리했으면 true)
 bool HandleMenuMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT* result);
 
@@ -68,7 +70,7 @@ std::vector<std::wstring> FilesFromDataObject(IDataObject* obj);
 DWORD PreferredEffect(IDataObject* obj);
 
 // 끌기 시작 (끝날 때까지 반환하지 않음)
-DWORD DoDrag(HWND owner, const std::vector<std::wstring>& paths);
+DWORD DoDrag(HWND owner, const std::vector<std::wstring>& paths, bool allowMove = true);
 
 // 끌어 놓기 받기
 class DropTarget : public IDropTarget {

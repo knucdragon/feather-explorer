@@ -410,6 +410,59 @@ static void TestCrossVolumeMove() {
     RmTree(d);
 }
 
+// 되돌리기 기록: 새로 생긴 대상만 (덮어쓴 대상은 되돌리면 원래 것이 사라지므로 제외)
+static void TestCreatedForUndo() {
+    std::wstring s = Fresh(L"undo_src"), d = Fresh(L"undo_dst");
+    WriteFile(Join(s, L"a.txt"), "a");
+    WriteFile(Join(s, L"b.txt"), "b");
+    MkDir(Join(s, L"폴더"));
+    WriteFile(Join(s, L"폴더\\c.txt"), "c");
+    WriteFile(Join(d, L"b.txt"), "old b");
+    AutoHost h;
+    h.conflict = ops::ConflictAction::Overwrite;
+    h.applyAll = true;
+    ops::Result r = RunOp(ops::Kind::Copy, {Join(s, L"a.txt"), Join(s, L"b.txt"), Join(s, L"폴더")}, d, h);
+    CHECK(r.failures.empty());
+    CHECK(r.itemsDone == 3);
+    CHECK(r.created.size() == 2);   // a.txt, 폴더 (b.txt는 덮어씀)
+    bool hasB = false;
+    for (auto& c : r.created) if (util::FileName(c.second) == L"b.txt") hasB = true;
+    CHECK(!hasB);
+    std::wstring m = Fresh(L"undo_mv");
+    AutoHost h2;
+    ops::Result r2 = RunOp(ops::Kind::Move, {Join(s, L"a.txt")}, m, h2);
+    CHECK(r2.created.size() == 1);
+    CHECK(r2.created.size() == 1 && util::PathEquals(r2.created[0].first, Join(s, L"a.txt")) &&
+          util::PathEquals(r2.created[0].second, Join(m, L"a.txt")));
+    RmTree(s); RmTree(d); RmTree(m);
+}
+
+// 휴지통으로 보낸 뒤 되살리기 (내용·위치 그대로, 원래 자리에 같은 이름이 있으면 덮어쓰지 않음)
+static void TestRecycleRestore() {
+    std::wstring d = Fresh(L"recycle");
+    WriteFile(Join(d, L"되살릴 파일.txt"), "restore me");
+    MkDir(Join(d, L"되살릴 폴더"));
+    WriteFile(Join(d, L"되살릴 폴더\\안.txt"), "inside");
+    AutoHost h;
+    ops::Result r = RunOp(ops::Kind::Recycle, {Join(d, L"되살릴 파일.txt"), Join(d, L"되살릴 폴더")}, L"", h);
+    CHECK(r.fatal.empty());
+    CHECK(r.itemsDone == 2);
+    CHECK(!Exists(Join(d, L"되살릴 파일.txt")));
+    ops::RestoreResult rr = ops::RestoreRecycled({Join(d, L"되살릴 파일.txt"), Join(d, L"되살릴 폴더")}, r.started);
+    for (auto& f : rr.failures) wprintf(L"  되살리기 실패: %ls — %ls\n", f.path.c_str(), f.reason.c_str());
+    CHECK(rr.restored == 2);
+    CHECK(ReadAll(Join(d, L"되살릴 파일.txt")) == "restore me");
+    CHECK(ReadAll(Join(d, L"되살릴 폴더\\안.txt")) == "inside");
+    // 원래 자리에 같은 이름이 생겼으면 되살리지 않음
+    ops::Result r2 = RunOp(ops::Kind::Recycle, {Join(d, L"되살릴 파일.txt")}, L"", h);
+    CHECK(r2.itemsDone == 1);
+    WriteFile(Join(d, L"되살릴 파일.txt"), "new one");
+    ops::RestoreResult rr2 = ops::RestoreRecycled({Join(d, L"되살릴 파일.txt")}, r2.started);
+    CHECK(rr2.restored == 0);
+    CHECK(ReadAll(Join(d, L"되살릴 파일.txt")) == "new one");
+    RmTree(d);
+}
+
 int wmain() {
     SetConsoleOutputCP(CP_UTF8);
 #ifdef _MSC_VER
@@ -437,6 +490,8 @@ int wmain() {
     TestCancel();
     TestLongPath();
     TestCrossVolumeMove();
+    TestCreatedForUndo();
+    TestRecycleRestore();
 
     RmTree(g_root);
     wprintf(L"\n결과: 통과 %d, 실패 %d\n", g_pass, g_fail);
