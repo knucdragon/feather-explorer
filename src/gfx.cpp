@@ -14,7 +14,10 @@ namespace {
 Com<ID2D1Factory1> g_d2d;
 Com<IDWriteFactory> g_dw;
 Com<IWICImagingFactory> g_wic;
-Com<IDWriteFontCollection> g_fonts; // 시스템 글꼴 + 동봉 글꼴
+Com<IDWriteFontCollection> g_fonts; // 동봉 글꼴만 (작게 만들어 빨리 열림 · 없는 글자는 윈도 글꼴로 자동 대체)
+bool g_bodyBundled = false, g_titleBundled = false;
+std::vector<std::wstring> g_fontFiles;   // 이름 바꾸기 칸(윈도 입력 상자)용으로 필요할 때 등록
+bool g_gdiFontsAdded = false;
 Com<IDWriteInMemoryFontFileLoader> g_memLoader;
 std::wstring g_body = L"Malgun Gothic", g_title;
 bool g_dark = false;
@@ -51,24 +54,25 @@ bool HasFamily(IDWriteFontCollection* col, const wchar_t* name) {
 }
 
 void PickFamilies() {
-    if (!g_fonts) g_dw->GetSystemFontCollection(g_fonts.Put(), FALSE);
-    if (HasFamily(g_fonts.Get(), L"Pretendard")) g_body = L"Pretendard";
-    else if (HasFamily(g_fonts.Get(), L"Pretendard Variable")) g_body = L"Pretendard Variable";
-    else if (HasFamily(g_fonts.Get(), L"Pretendard JP")) g_body = L"Pretendard JP";
-    if (HasFamily(g_fonts.Get(), L"Paperlogy")) g_title = L"Paperlogy";
+    Com<IDWriteFontCollection> sys;
+    g_dw->GetSystemFontCollection(sys.Put(), FALSE);
+    g_bodyBundled = HasFamily(g_fonts.Get(), L"Pretendard");
+    g_titleBundled = HasFamily(g_fonts.Get(), L"Paperlogy");
+    if (g_bodyBundled || HasFamily(sys.Get(), L"Pretendard")) g_body = L"Pretendard";
+    else if (HasFamily(sys.Get(), L"Pretendard Variable")) g_body = L"Pretendard Variable";
+    else g_body = L"Malgun Gothic";
+    if (g_titleBundled || HasFamily(sys.Get(), L"Paperlogy")) g_title = L"Paperlogy";
     else g_title = g_body;
 }
 
-// 시스템 글꼴 + 추가 글꼴 파일을 하나의 글꼴 모음으로
+// 동봉 글꼴 파일만으로 글꼴 모음을 만듦 (시스템 글꼴 전체를 다시 묶지 않아 시작이 빠름)
 template <class AddFiles>
 void BuildCollection(AddFiles add) {
     Com<IDWriteFactory5> f5;
     if (FAILED(g_dw.As(f5))) return;
     Com<IDWriteFontSetBuilder1> builder;
-    Com<IDWriteFontSet> sys;
-    if (FAILED(f5->CreateFontSetBuilder(builder.Put())) || FAILED(f5->GetSystemFontSet(sys.Put()))) return;
-    builder->AddFontSet(sys.Get());
-    add(f5.Get(), builder.Get());
+    if (FAILED(f5->CreateFontSetBuilder(builder.Put()))) return;
+    if (!add(f5.Get(), builder.Get())) return;
     Com<IDWriteFontSet> set;
     Com<IDWriteFontCollection1> col1;
     if (SUCCEEDED(builder->CreateFontSet(set.Put())) && SUCCEEDED(f5->CreateFontCollectionFromFontSet(set.Get(), col1.Put())))
@@ -77,24 +81,23 @@ void BuildCollection(AddFiles add) {
 
 void LoadFontsFromFolder() {
     std::wstring dir = util::Join(ExeDir(), L"fonts");
-    std::vector<std::wstring> files;
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW(util::Join(dir, L"*.*").c_str(), &fd);
     if (h != INVALID_HANDLE_VALUE) {
         do {
             std::wstring ext = util::Lower(util::Extension(fd.cFileName));
-            if (ext == L"ttf" || ext == L"otf") files.push_back(util::Join(dir, fd.cFileName));
+            if (ext == L"ttf" || ext == L"otf") g_fontFiles.push_back(util::Join(dir, fd.cFileName));
         } while (FindNextFileW(h, &fd));
         FindClose(h);
     }
     BuildCollection([&](IDWriteFactory5* f5, IDWriteFontSetBuilder1* b) {
-        for (auto& p : files) {
+        int n = 0;
+        for (auto& p : g_fontFiles) {
             Com<IDWriteFontFile> file;
-            if (SUCCEEDED(f5->CreateFontFileReference(p.c_str(), nullptr, file.Put()))) b->AddFontFile(file.Get());
+            if (SUCCEEDED(f5->CreateFontFileReference(p.c_str(), nullptr, file.Put())) && SUCCEEDED(b->AddFontFile(file.Get()))) ++n;
         }
+        return n > 0;
     });
-    // 이름 바꾸기·주소 입력 칸(윈도 기본 입력 상자)도 같은 글꼴을 쓰도록 이 프로그램에만 등록
-    for (auto& p : files) AddFontResourceExW(p.c_str(), FR_PRIVATE, nullptr);
 }
 
 BOOL CALLBACK EnumFontRes(HMODULE mod, LPCWSTR, LPWSTR name, LONG_PTR param) {
@@ -109,18 +112,21 @@ void LoadFontsFromResources() {
     EnumResourceNamesW(nullptr, RT_RCDATA, EnumFontRes, (LONG_PTR)&names);
     BuildCollection([&](IDWriteFactory5* f5, IDWriteFontSetBuilder1* b) {
         if (!g_memLoader) {
-            if (FAILED(f5->CreateInMemoryFontFileLoader(g_memLoader.Put()))) return;
+            if (FAILED(f5->CreateInMemoryFontFileLoader(g_memLoader.Put()))) return false;
             f5->RegisterFontFileLoader(g_memLoader.Get());
         }
+        int added = 0;
         for (auto& n : names) {
             HRSRC r = FindResourceW(nullptr, n.c_str(), RT_RCDATA);
             HGLOBAL g = r ? LoadResource(nullptr, r) : nullptr;
             const void* data = g ? LockResource(g) : nullptr;
             if (!data) continue;
             Com<IDWriteFontFile> file;
-            if (SUCCEEDED(g_memLoader->CreateInMemoryFontFileReference(f5, data, SizeofResource(nullptr, r), nullptr, file.Put())))
-                b->AddFontFile(file.Get());
+            if (SUCCEEDED(g_memLoader->CreateInMemoryFontFileReference(f5, data, SizeofResource(nullptr, r), nullptr, file.Put())) &&
+                SUCCEEDED(b->AddFontFile(file.Get())))
+                ++added;
         }
+        return added > 0;
     });
 }
 
@@ -210,9 +216,18 @@ void AllowDarkMenus(bool dark) {
     if (flush) flush();
 }
 
+void EnsureGdiFonts() {
+    if (g_gdiFontsAdded) return;
+    g_gdiFontsAdded = true;
+    for (auto& p : g_fontFiles) AddFontResourceExW(p.c_str(), FR_PRIVATE, nullptr);
+}
+
 Com<IDWriteTextFormat> Format(float size, DWRITE_FONT_WEIGHT weight, const wchar_t* family, bool noWrap, bool ellipsis) {
     Com<IDWriteTextFormat> f;
-    g_dw->CreateTextFormat(family ? family : g_body.c_str(), g_fonts.Get(), weight, DWRITE_FONT_STYLE_NORMAL,
+    const wchar_t* fam = family ? family : g_body.c_str();
+    // 동봉한 글꼴이면 동봉 모음에서, 아니면 윈도 글꼴에서 찾음
+    bool bundled = (g_bodyBundled && g_body == fam) || (g_titleBundled && g_title == fam);
+    g_dw->CreateTextFormat(fam, bundled ? g_fonts.Get() : nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
                            DWRITE_FONT_STRETCH_NORMAL, size, L"ko-KR", f.Put());
     if (!f) return f;
     f->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);

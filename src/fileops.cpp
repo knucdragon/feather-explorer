@@ -13,10 +13,13 @@ namespace {
 struct Attr {
     bool exists = false;
     DWORD attrs = 0;
+    DWORD tag = 0;          // 리파스 태그 (링크 종류)
     uint64_t size = 0;
     FILETIME mtime{};
     bool isDir() const { return exists && (attrs & FILE_ATTRIBUTE_DIRECTORY); }
     bool isReparse() const { return exists && (attrs & FILE_ATTRIBUTE_REPARSE_POINT); }
+    // 다른 곳을 가리키는 링크(정션·심볼릭 링크 등)인지. 원드라이브 같은 클라우드 폴더는 링크가 아니라 진짜 폴더
+    bool isLink() const { return isReparse() && (tag == 0 || IsReparseTagNameSurrogate(tag)); }
 };
 
 Attr GetAttr(const std::wstring& path) {
@@ -27,6 +30,16 @@ Attr GetAttr(const std::wstring& path) {
         a.attrs = d.dwFileAttributes;
         a.size = util::ToU64(d.nFileSizeHigh, d.nFileSizeLow);
         a.mtime = d.ftLastWriteTime;
+        if (a.attrs & FILE_ATTRIBUTE_REPARSE_POINT) {
+            // 태그를 못 읽으면 tag=0 → 링크로 보고 안으로 들어가지 않음 (안전한 쪽)
+            HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                FILE_ATTRIBUTE_TAG_INFO ti{};
+                if (GetFileInformationByHandleEx(h, FileAttributeTagInfo, &ti, sizeof(ti))) a.tag = ti.ReparseTag;
+                CloseHandle(h);
+            }
+        }
     }
     return a;
 }
@@ -218,7 +231,7 @@ private:
             prog_.bytesTotal += a.isReparse() ? RealFileSize(path) : a.size;
             return;
         }
-        if (a.isReparse() && !followDirLinks) { prog_.filesTotal++; return; }
+        if (a.isLink() && !followDirLinks) { prog_.filesTotal++; return; }
         std::vector<Child> kids; DWORD err = 0;
         ListChildren(path, kids, err);
         for (auto& k : kids) Scan(Join(path, k.name), followDirLinks, depth + 1);
@@ -351,7 +364,7 @@ private:
     // 원본이 링크 폴더(정션·심볼릭 링크)면 템플릿을 쓰지 않음 — 템플릿 방식은 링크 자체를 복제해
     // 대상이 원본과 같은 곳을 가리키게 되고, 이어지는 내용 복사가 원본 폴더 안에 사본을 만들 수 있음
     bool EnsureDir(const std::wstring& src, const std::wstring& target, bool existsOk) {
-        bool useTemplate = !GetAttr(src).isReparse();
+        bool useTemplate = !GetAttr(src).isLink();
         for (;;) {
             if (existsOk && GetAttr(target).isDir()) return true;
             if (useTemplate && CreateDirectoryExW(LongPath(src).c_str(), LongPath(target).c_str(), nullptr)) return true;
@@ -495,13 +508,20 @@ private:
 
         if (!sa.isDir()) {
             // 다른 드라이브: 복사 → 확인 → 원본 삭제
+            Attr before = GetAttr(src);
             if (!CopyFileSafe(src, target, replace)) return false;
+            // 복사하는 동안 다른 프로그램이 원본을 고쳤으면 원본을 지우지 않음 (고친 내용이 사라지지 않도록)
+            Attr after = GetAttr(src);
+            if (after.exists && (after.size != before.size || CompareFileTime(&after.mtime, &before.mtime) != 0)) {
+                AddFailure(src, L"옮기는 동안 원본이 바뀌어 원본을 지우지 않음 (대상에 복사본 있음)");
+                return false;
+            }
             if (!DeleteSourceFile(src)) return false;
             if (topLevel) res_.itemsDone++;
             return true;
         }
 
-        if (sa.isReparse()) {
+        if (sa.isLink()) {
             // 링크 폴더: 내용은 복사하되, 원본 쪽은 링크만 지움 (링크 안의 실제 파일은 건드리지 않음)
             if (!EnsureDir(src, target, merge)) return false;
             bool ok = CopyDirContents(src, target);
@@ -571,7 +591,7 @@ private:
         prog_.current = path;
         Report();
         if (a.isDir()) {
-            if (!a.isReparse()) {
+            if (!a.isLink()) {
                 std::vector<Child> kids;
                 for (;;) {
                     DWORD err = 0;
@@ -648,8 +668,8 @@ private:
         }
         HRESULT STDMETHODCALLTYPE PostDeleteItem(DWORD, IShellItem* item, HRESULT hr, IShellItem*) override {
             if (FAILED(hr)) e_->res_.failures.push_back({ItemPath(item), L"휴지통으로 보내지 못했습니다 — " + util::ErrorText(HRESULT_CODE(hr))});
-            else e_->res_.itemsDone++;
-            e_->prog_.filesDone++;
+            // 진행 표시만 (셸이 폴더 안 항목까지 알려 줄 수 있어 처리 개수는 끝난 뒤 따로 셈)
+            if (e_->prog_.filesDone < e_->prog_.filesTotal) e_->prog_.filesDone++;
             e_->Report();
             return S_OK;
         }
@@ -688,10 +708,11 @@ private:
             DWORD cookie = 0;
             fo->Advise(sink, &cookie);
             int added = 0;
+            std::vector<std::wstring> addedPaths;
             for (auto& s : req_.sources) {
                 Com<IShellItem> item;
                 if (SUCCEEDED(SHCreateItemFromParsingName(util::Normalize(s).c_str(), nullptr, __uuidof(IShellItem), item.PutVoid()))) {
-                    if (SUCCEEDED(fo->DeleteItem(item.Get(), nullptr))) added++;
+                    if (SUCCEEDED(fo->DeleteItem(item.Get(), nullptr))) { added++; addedPaths.push_back(s); }
                 } else {
                     AddFailure(s, L"항목을 찾을 수 없습니다");
                 }
@@ -701,6 +722,10 @@ private:
                 BOOL anyAborted = FALSE;
                 fo->GetAnyOperationsAborted(&anyAborted);
                 if (anyAborted || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED) || hr == E_ABORT) res_.aborted = true;
+                // 처리 개수 = 실제로 원래 자리에서 사라진 항목 수
+                res_.itemsDone = 0;
+                for (auto& p : addedPaths)
+                    if (GetFileAttributesW(LongPath(p).c_str()) == INVALID_FILE_ATTRIBUTES) res_.itemsDone++;
             }
             fo->Unadvise(cookie);
             sink->Release();

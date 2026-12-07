@@ -17,7 +17,7 @@ class Job;
 class ProgressWindow : public gfx::D2DWindow {
 public:
     explicit ProgressWindow(Job* j) : job_(j) {}
-    bool Open(HWND owner);
+    bool Open(HWND owner, int slot = 0);   // slot: 동시에 여러 작업이면 아래로 비켜 띄움
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;

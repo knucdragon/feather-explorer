@@ -166,7 +166,7 @@ const wchar_t* Job::Emoji() const {
 }
 
 // ════════════════ ProgressWindow ════════════════
-bool ProgressWindow::Open(HWND owner) {
+bool ProgressWindow::Open(HWND owner, int slot) {
     RECT or_{};
     GetWindowRect(owner, &or_);
     float s = DpiScale(owner);
@@ -178,6 +178,16 @@ bool ProgressWindow::Open(HWND owner) {
         GetMonitorInfoW(MonitorFromPoint(cp, MONITOR_DEFAULTTONEAREST), &mi);
         x = mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2;
         y = mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - h) / 3;
+    }
+    if (slot > 0) {
+        // 이미 떠 있는 진행 창과 겹치지 않게 아래로, 화면 밖이면 오른쪽 아래로 비킴
+        MONITORINFO mi{sizeof(mi)};
+        GetMonitorInfoW(MonitorFromRect(&or_, MONITOR_DEFAULTTONEAREST), &mi);
+        int step = (int)(30 * s);
+        x += step * slot;
+        y += (h + (int)(12 * s)) * slot;
+        if (y + h > mi.rcWork.bottom) y = std::max((int)mi.rcWork.top, (int)mi.rcWork.bottom - h - step * (slot % 4));
+        if (x + w > mi.rcWork.right) x = std::max((int)mi.rcWork.left, (int)mi.rcWork.right - w);
     }
     if (!CreateTop(APP_NAME, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME, 0, owner, x, y, w, h)) return false;
     MARGINS m{1, 1, 1, 1};
@@ -287,7 +297,9 @@ void OpsManager::Tick() {
         any = true;
         // 0.4초 넘게 걸리는 작업만 진행 창을 띄움 (빠른 작업은 깜빡임 없이 끝냄)
         if (!j->shownWindow && GetTickCount64() - j->StartTick() > 400) {
-            j->shownWindow = j->window->Open(main_);
+            int slot = 0;
+            for (auto& o : jobs_) if (o.get() != j.get() && o->shownWindow) ++slot;
+            j->shownWindow = j->window->Open(main_, slot);
         }
     }
     if (!any) KillTimer(main_, 77);

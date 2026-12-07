@@ -195,6 +195,7 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
         for (auto& e : t->items) { if (e.isDir()) ++dirs; else { ++files; bytes += e.size; } }
         if (IsDrivesPath(t->path)) left = L"드라이브 " + std::to_wstring(t->items.size()) + L"개";
         else left = L"폴더 " + std::to_wstring(dirs) + L" · 파일 " + std::to_wstring(files) + L" (" + util::FormatSize(bytes) + L")";
+        if (!t->filter.empty()) left += L"  · 전체 " + std::to_wstring(t->all.size()) + L"개 중 거름";
         int sel = p.List().SelectedCount();
         if (sel > 0) {
             left += L"    선택 " + std::to_wstring(sel) + L"개";
@@ -220,8 +221,17 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
         }
     }
     if (ops_.Busy()) right = L"작업 진행 중    " + right;
-    Text(left, fStatus_.Get(), D2D1::RectF(44, top, W * 0.65f, H), c.text2);
-    Text(right, fStatus_.Get(), D2D1::RectF(W * 0.5f, top, W - 12, H), c.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    Text(left, fStatus_.Get(), D2D1::RectF(44, top, W * 0.62f, H), c.text2);
+    // 방금 끝난 일 알림 (몇 초 뒤 사라짐) — 남은 공간 자리에 잠깐 보여 줌
+    if (!toastText_.empty() && GetTickCount64() - toastAt_ < 4500) {
+        float tw = MeasureText(fStatusB_.Get(), toastText_) + 30;
+        float x0 = std::max(W * 0.5f, W - 12 - tw);
+        FillRound(D2D1::RectF(x0 - 8, top + 4, W - 6, H - 4), 7, c.accentSoft);
+        Emoji(toastEmoji_, D2D1::RectF(x0, top + 6.5f, x0 + 15, top + 21.5f));
+        Text(toastText_, fStatusB_.Get(), D2D1::RectF(x0 + 22, top, W - 12, H), c.accent);
+    } else {
+        Text(right, fStatus_.Get(), D2D1::RectF(W * 0.5f, top, W - 12, H), c.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    }
 }
 
 void MainWindow::SetActive(int i) {
@@ -294,6 +304,9 @@ bool MainWindow::ListKey(FileList* l, UINT vk, bool ctrl, bool shift, bool alt) 
     if (alt && vk == VK_UP) { p.Up(); return true; }
     if ((ctrl && vk == 'L') || (alt && vk == 'D') || (none && vk == VK_F4)) { p.Address().BeginEdit(); return true; }
     if ((none && vk == VK_F5) || (ctrl && vk == 'R')) { p.Refresh(true); return true; }
+    // 빠른 거르기
+    if ((ctrl && !shift && !alt && vk == 'F') || (none && vk == VK_F3)) { if (!IsDrivesPath(p.Path())) p.Address().BeginFilter(); return true; }
+    if (none && vk == VK_ESCAPE && !p.Filter().empty()) { p.SetFilter(L""); Toast(L"1F50D", L"거르기를 그만둠"); return true; }
     if (ctrl && vk == VK_RETURN) { for (int i : L.TargetIndexes()) ListOpenNewTab(l, i); return true; }
     // 파일 작업
     if (none && vk == VK_F2) { auto v = L.TargetIndexes(); if (!v.empty()) L.BeginRename(v.front()); return true; }
@@ -358,7 +371,8 @@ void MainWindow::ListContextMenu(FileList* l, POINT pt, bool onItem, bool extend
 void MainWindow::ListRename(FileList* l, const std::wstring& from, const std::wstring& newNameRaw) {
     Pane& p = *PaneOf(l);
     std::wstring dir = util::Parent(from), oldName = util::FileName(from);
-    auto reopen = [&]() { if (p.ShowsPath(dir)) l->BeginRenameName(oldName); };
+    // 잘못된 이름이면 친 글자를 그대로 둔 채 다시 고치게 함
+    auto reopen = [&]() { if (p.ShowsPath(dir)) l->BeginRenameName(oldName, newNameRaw); };
     std::wstring newName = util::Trim(newNameRaw);
     std::wstring why = util::ValidateName(newName);
     if (!why.empty()) { ui::Info(hwnd_, L"이름을 바꿀 수 없음", why, true, L"270F"); reopen(); return; }
@@ -414,7 +428,23 @@ void MainWindow::StartJob(ops::Kind kind, std::vector<std::wstring> sources, con
             for (auto& p : panes_) if (p->ShowsPath(q.destDir)) p->SelectNamesAfterReload(names, names.empty() ? L"" : names.front());
         }
         for (auto& p : panes_) if (q.destDir.empty() || !p->ShowsPath(q.destDir)) p->Refresh(true);
-        if (fromCut && r.failures.empty() && !r.aborted) shell::ClearClipboardIfCut(pasted);
+        if (fromCut && r.failures.empty() && !r.aborted && r.itemsDone > 0) shell::ClearClipboardIfCut(pasted);
+        // 끝났다는 알림 (빠른 작업은 진행 창 없이 끝나므로 결과를 꼭 보여 줌)
+        if (r.fatal.empty()) {
+            std::wstring n = std::to_wstring(r.itemsDone) + L"개 항목을 ";
+            std::wstring t;
+            const wchar_t* e = L"2705";
+            switch (q.kind) {
+            case ops::Kind::Copy: t = n + L"복사함"; break;
+            case ops::Kind::Move: t = n + L"옮김"; e = L"1F69A"; break;
+            case ops::Kind::Recycle: t = n + L"휴지통으로 보냄"; e = L"1F5D1"; break;
+            case ops::Kind::Delete: t = n + L"영구 삭제함"; e = L"1F5D1"; break;
+            }
+            if (r.aborted) { t = L"작업을 멈춤 · 처리한 " + std::to_wstring(r.itemsDone) + L"개는 그대로 둠"; e = L"26D4"; }
+            if (r.skipped) t += L" · 건너뜀 " + std::to_wstring(r.skipped) + L"개";
+            if (!r.failures.empty()) t += L" · 못 한 것 " + std::to_wstring(r.failures.size()) + L"개";
+            Toast(e, t);
+        }
         Invalidate();
     });
     Invalidate();
@@ -507,7 +537,8 @@ void MainWindow::ClipboardPut(bool cut, std::vector<std::wstring> paths) {
         paths = SelectedPaths(p);
     }
     if (paths.empty()) return;
-    shell::SetClipboardFiles(hwnd_, paths, cut);
+    if (shell::SetClipboardFiles(hwnd_, paths, cut))
+        Toast(cut ? L"2702" : L"1F4CB", std::to_wstring(paths.size()) + (cut ? L"개 항목을 잘라 둠 · Ctrl+V로 옮기기" : L"개 항목을 복사해 둠 · Ctrl+V로 붙여넣기"));
 }
 
 void MainWindow::Paste() {
@@ -525,7 +556,7 @@ void MainWindow::CopyPaths() {
     if (paths.empty()) return;
     std::wstring s;
     for (size_t i = 0; i < paths.size(); ++i) { if (i) s += L"\r\n"; s += paths[i]; }
-    SetClipboardText(hwnd_, s);
+    if (SetClipboardText(hwnd_, s)) Toast(L"1F4CB", paths.size() == 1 ? L"경로를 복사함" : std::to_wstring(paths.size()) + L"개 경로를 복사함");
 }
 
 void MainWindow::ToggleHidden() {
@@ -571,6 +602,15 @@ void MainWindow::MakeShortcuts(const std::vector<std::wstring>& files, const std
         if (FAILED(hr)) fails.push_back({f, L"바로 가기를 만들지 못함 — " + util::ErrorText(HRESULT_CODE(hr))});
     }
     if (!fails.empty()) ui::ShowFailures(hwnd_, L"일부 바로 가기를 만들지 못함", fails);
+    else if (!files.empty()) Toast(L"1F517", std::to_wstring(files.size()) + L"개 바로 가기를 만듦");
+}
+
+void MainWindow::Toast(const wchar_t* emoji, const std::wstring& text) {
+    toastEmoji_ = emoji;
+    toastText_ = text;
+    toastAt_ = GetTickCount64();
+    SetTimer(hwnd_, 78, 4600, nullptr);
+    Invalidate();
 }
 
 void MainWindow::ToggleWinE() {
@@ -622,6 +662,7 @@ std::vector<ui::MenuItem> MainWindow::AppMenuItems() {
     item(2, L"1F4C1", L"새 폴더", L"Ctrl+Shift+N");
     item(3, L"1F4CB", L"폴더로 복사…", L"Ctrl+Shift+F7");
     item(4, L"1F69A", L"폴더로 이동…", L"Ctrl+Shift+F8");
+    item(5, L"1F50D", L"이 폴더에서 거르기", L"Ctrl+F");
     v.push_back(ui::MenuItem::Sep());
     v.push_back(ui::MenuItem::Head(L"보기"));
     radio(10, L"여러 열 목록", t && t->viewMode == 0, L"Ctrl+Shift+5");
@@ -652,6 +693,7 @@ void MainWindow::RunAppMenuCommand(int cmd) {
     case 2: NewFolder(); break;
     case 3: CopyMoveToFolder(false); break;
     case 4: CopyMoveToFolder(true); break;
+    case 5: if (!IsDrivesPath(Active().Path())) Active().Address().BeginFilter(); break;
     case 10: SetView(0); break;
     case 11: SetView(1); break;
     case 12: ToggleHidden(); break;
@@ -964,6 +1006,7 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == 100 || wp == 101) { KillTimer(hwnd_, wp); panes_[wp - 100]->OnDirChanged(); }
         else if (wp == 77) { ops_.Tick(); Invalidate(); }
+        else if (wp == 78) { KillTimer(hwnd_, 78); toastText_.clear(); Invalidate(); }
         return 0;
     case WM_APP_OPS_CALL: ops_.OnCall(lp); return 0;
     case WM_APP_OPS_DONE: ops_.OnDone(lp); Invalidate(); return 0;
@@ -1086,5 +1129,20 @@ void MainWindow::RunShots(const std::wstring& dir) {
     fs.buttons = {{2, L"목록 복사"}, {1, L"닫기", ui::BtnStyle::Primary}};
     fs.defaultId = fs.cancelId = 1;
     ui::ShotDialog(hwnd_, fs, util::Join(dir, L"7-failures-dark.png"));
+
+    // 빠른 거르기 (초성) + 끝난 일 알림
+    Cfg().theme = 1;
+    ApplyTheme();
+    SetActive(0);
+    panes_[0]->ActivateTab(0);
+    Pump(300);
+    panes_[0]->Address().BeginFilter();
+    if (HWND e = FindWindowExW(panes_[0]->Address().hwnd(), nullptr, L"EDIT", nullptr)) SetWindowTextW(e, L"ㅅㅇ");
+    Pump(300);
+    SetFocus(panes_[0]->List().hwnd());
+    Toast(L"2705", L"3개 항목을 복사함");
+    Pump(600);
+    CaptureWindowPng(hwnd_, util::Join(dir, L"8-filter-light.png"));
+    panes_[0]->SetFilter(L"");
     Cfg().theme = 0;
 }

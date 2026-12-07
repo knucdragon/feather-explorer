@@ -116,6 +116,15 @@ static void TestNames() {
     CHECK(!util::IsSameOrInside(L"C:\\ab", L"C:\\a"));
     CHECK(util::Parent(L"C:\\a") == L"C:\\");
     CHECK(util::Parent(L"C:\\") == L"");
+    // 빠른 거르기
+    CHECK(util::MatchFilter(L"사업계획서_최종.hwpx", L"계획"));
+    CHECK(util::MatchFilter(L"사업계획서_최종.hwpx", L"ㅅㅇ"));
+    CHECK(util::MatchFilter(L"사업계획서_최종.hwpx", L"ㅅㅇ 최종"));
+    CHECK(!util::MatchFilter(L"사업계획서_최종.hwpx", L"ㅅㅇ 초안"));
+    CHECK(util::MatchFilter(L"Report 2026.PDF", L"report pdf"));
+    CHECK(util::MatchFilter(L"IMG_0012.jpg", L"*.jpg"));
+    CHECK(!util::MatchFilter(L"IMG_0012.jpeg", L"*.jpg"));
+    CHECK(util::MatchFilter(L"IMG_0012.jpg", L"img_00??.*"));
 }
 
 static void TestCopyFile() {

@@ -171,6 +171,58 @@ std::wstring UniqueName(const std::wstring& dir, const std::wstring& name, bool 
     return name;
 }
 
+// ── 빠른 거르기 ──
+static const wchar_t kChoseong[19] = {0x3131, 0x3132, 0x3134, 0x3137, 0x3138, 0x3139, 0x3141, 0x3142, 0x3143, 0x3145,
+                                      0x3146, 0x3147, 0x3148, 0x3149, 0x314A, 0x314B, 0x314C, 0x314D, 0x314E};
+
+static bool CharMatch(wchar_t q, wchar_t n) {
+    if (q == n || towlower(q) == towlower(n)) return true;
+    // 초성만 친 글자(ㄱ~ㅎ)는 그 초성으로 시작하는 한글 글자와 맞음
+    if (q >= 0x3131 && q <= 0x314E && n >= 0xAC00 && n <= 0xD7A3) return kChoseong[(n - 0xAC00) / 588] == q;
+    return false;
+}
+
+static bool WildMatch(const wchar_t* p, const wchar_t* s) {
+    const wchar_t* star = nullptr;
+    const wchar_t* back = nullptr;
+    while (*s) {
+        if (*p == L'*') { star = p++; back = s; continue; }
+        if (*p && (*p == L'?' || CharMatch(*p, *s))) { ++p; ++s; continue; }
+        if (star) { p = star + 1; s = ++back; continue; }
+        return false;
+    }
+    while (*p == L'*') ++p;
+    return *p == 0;
+}
+
+static bool ContainsTerm(const std::wstring& name, const std::wstring& term) {
+    if (term.size() > name.size()) return false;
+    for (size_t i = 0; i + term.size() <= name.size(); ++i) {
+        size_t k = 0;
+        while (k < term.size() && CharMatch(term[k], name[i + k])) ++k;
+        if (k == term.size()) return true;
+    }
+    return false;
+}
+
+bool MatchFilter(const std::wstring& name, const std::wstring& query) {
+    size_t i = 0;
+    bool any = false;
+    while (i < query.size()) {
+        while (i < query.size() && iswspace(query[i])) ++i;
+        size_t j = i;
+        while (j < query.size() && !iswspace(query[j])) ++j;
+        if (j > i) {
+            std::wstring term = query.substr(i, j - i);
+            any = true;
+            bool ok = term.find_first_of(L"*?") != std::wstring::npos ? WildMatch(term.c_str(), name.c_str()) : ContainsTerm(name, term);
+            if (!ok) return false;
+        }
+        i = j;
+    }
+    return any || query.empty();
+}
+
 std::wstring FormatSize(uint64_t b) {
     wchar_t buf[64];
     if (b < 1024) swprintf(buf, 64, L"%llu B", (unsigned long long)b);

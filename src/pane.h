@@ -16,8 +16,8 @@ public:
 class TabBar : public gfx::D2DWindow {
 public:
     explicit TabBar(Pane* p) : pane_(p) {}
+    ~TabBar() override;
     bool Create(HWND parent);
-    void SetReserveRight(float dip) { if (reserve_ != dip) { reserve_ = dip; Invalidate(); } } // 창 단추 자리
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
@@ -30,7 +30,14 @@ private:
     Com<IDWriteTextFormat> f_;
     int hover_ = -1;
     bool hoverClose_ = false, hoverPlus_ = false;
-    float reserve_ = 0;
+    // 탭 끌어 순서 바꾸기
+    int pressTab_ = -1;
+    float pressX_ = 0;
+    bool draggingTab_ = false;
+    // 파일을 탭 위에 끌어 놓기 (그 탭의 폴더로 복사·이동, 잠시 머물면 그 탭으로 바뀜)
+    shell::DropTarget* drop_ = nullptr;
+    int dropTab_ = -1;
+    ULONGLONG dropSince_ = 0;
 };
 
 class AddressBar : public gfx::D2DWindow {
@@ -39,29 +46,35 @@ public:
     ~AddressBar() override;
     bool Create(HWND parent);
     void BeginEdit();
+    void BeginFilter();              // 빠른 거르기 입력 (Ctrl+F)
     void Refresh() { crumbs_.clear(); Invalidate(); }
     bool Editing() const { return edit_ != nullptr; }
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
+    void OnThemeChanged() override { if (editBrush_) { DeleteObject(editBrush_); editBrush_ = nullptr; } }
 private:
     struct Crumb { std::wstring path, label; float x, w; float sepX; };
     void BuildCrumbs();
     void EndEdit(bool go);
     void ShowChildrenMenu(const std::wstring& path, float x);
+    HWND MakeEdit(const std::wstring& text);
+    D2D1_RECT_F FilterChip() const;      // 거르는 중 표시 (오른쪽 끝)
     static LRESULT CALLBACK EditProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
     Pane* pane_;
-    Com<IDWriteTextFormat> f_;
+    Com<IDWriteTextFormat> f_, fChip_;
     std::vector<Crumb> crumbs_;
     std::wstring crumbsFor_;
     int hoverBtn_ = -1;   // 0 뒤로 1 앞으로 2 위로
     int hoverCrumb_ = -1, hoverSep_ = -1;
+    bool hoverChip_ = false, hoverChipX_ = false;
     HWND edit_ = nullptr;
+    bool filterMode_ = false;
     HFONT font_ = nullptr;
     HBRUSH editBrush_ = nullptr;
     float startX_ = 0;
-protected:
-    void OnThemeChanged() override { if (editBrush_) { DeleteObject(editBrush_); editBrush_ = nullptr; } }
+    shell::DropTarget* drop_ = nullptr;
+    int dropCrumb_ = -1;
 };
 
 class Pane {
@@ -86,6 +99,7 @@ public:
     void CloseTab(int i);
     void CloseOtherTabs(int keep);
     void ActivateTab(int i);
+    void MoveTab(int from, int to);
 
     // 이동
     void Navigate(const std::wstring& path, bool addHistory = true, const std::wstring& focusName = L"");
@@ -98,6 +112,9 @@ public:
     std::wstring Path() const { return tabs_.empty() ? L"" : tabs_[active_]->path; }
     bool ShowsPath(const std::wstring& p) const;
     void SelectNamesAfterReload(const std::vector<std::wstring>& names, const std::wstring& focus);
+    // 빠른 거르기: 이름에 글자가 들어간 항목만 (여러 낱말은 모두, * ? 무늬, 한글 초성 ㅅㅇ도 됨)
+    void SetFilter(const std::wstring& text);
+    const std::wstring& Filter() { static const std::wstring none; return Active() ? Active()->filter : none; }
     std::wstring pendingRename;   // 다시 읽은 뒤 이름 바꾸기 시작할 항목
 
     void SaveTo(PaneSettings& ps) const;
@@ -106,6 +123,8 @@ public:
 private:
     void StartLoad(TabState* t);
     void AfterSwitch();
+    void ApplyFilter(TabState* t);
+    void RequestIcons(TabState* t);
     int id_;
     PaneHost* host_;
     TabBar tabs_bar_;

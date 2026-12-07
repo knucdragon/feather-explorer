@@ -70,6 +70,7 @@ private:
     void ToggleDual();
     void SwitchPane();
     void MakeShortcuts(const std::vector<std::wstring>& files, const std::wstring& dir);
+    void Toast(const wchar_t* emoji, const std::wstring& text);   // 상태 줄에 잠깐 띄우는 알림
     void ToggleWinE();
     void ToggleAutoStart();
     void SetThemeMode(int mode);
@@ -90,6 +91,9 @@ private:
     bool draggingSplit_ = false;
     bool hoverMenu_ = false;
     int capHover_ = -1, capPress_ = -1;
+    std::wstring toastText_;
+    const wchar_t* toastEmoji_ = L"";
+    ULONGLONG toastAt_ = 0;
     UINT taskbarCreated_ = 0;
     Com<IDWriteTextFormat> fStatus_, fStatusB_;
     HWND ipc_ = nullptr;

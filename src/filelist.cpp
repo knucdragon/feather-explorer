@@ -1,6 +1,8 @@
 #include "filelist.h"
 #include "util.h"
+#include "settings.h"
 #include <cmath>
+#include <unordered_map>
 #include <uxtheme.h>
 
 using namespace gfx;
@@ -25,6 +27,7 @@ bool FileList::Create(HWND parent) {
     fSmall_ = Format(11.5f);
     fHeader_ = Format(11.5f, DWRITE_FONT_WEIGHT_MEDIUM);
     fBig_ = WrapFormat(13.5f, DWRITE_FONT_WEIGHT_MEDIUM);
+    colExt_ = (float)Cfg().colExt; colSize_ = (float)Cfg().colSize; colDate_ = (float)Cfg().colDate; colAttr_ = (float)Cfg().colAttr;
     shell::DropTarget::Callbacks cb;
     cb.targetAt = [this](POINT pt) -> std::wstring {
         if (!tab_ || IsDrivesPath(tab_->path)) {
@@ -133,12 +136,26 @@ void FileList::ScrollTo(int top) {
     if (!tab_) return;
     tab_->top = std::max(0, top);
     UpdateScrollBars();
+    PositionEdit();
     Invalidate();
 }
 
 void FileList::Relayout() {
     UpdateScrollBars();
+    PositionEdit();
     Invalidate();
+}
+
+// 이름 바꾸는 중에 목록이 움직이면 입력 상자도 그 항목을 따라감
+void FileList::PositionEdit() {
+    if (!edit_ || !tab_) return;
+    int idx = -1;
+    for (int i = 0; i < Count(); ++i) if (tab_->items[i].name == editName_) { idx = i; break; }
+    if (idx < 0) { SetWindowPos(edit_, nullptr, -10000, -10000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); return; }
+    D2D1_RECT_F r = ItemRect(idx);
+    bool visible = r.bottom > HeaderH() && r.top < ClientH() && r.right > 0 && r.left < ClientW();
+    if (!visible) { SetWindowPos(edit_, nullptr, -10000, -10000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); return; }
+    SetWindowPos(edit_, nullptr, PxI(r.left + 26), PxI(r.top), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 void FileList::EnsureVisible(int i) {
@@ -155,7 +172,7 @@ void FileList::EnsureVisible(int i) {
     }
 }
 
-void FileList::OnItemsChanged() {
+void FileList::OnItemsChanged(bool keepScroll) {
     if (!tab_) return;
     // 여러 열 목록의 열 너비: 이름 길이로 어림 (빠르게)
     float maxW = 0;
@@ -169,7 +186,7 @@ void FileList::OnItemsChanged() {
     if (IsDrivesPath(tab_->path)) tab_->colWidthHint = 300.f;
     tab_->focus = std::clamp(tab_->focus, 0, std::max(0, Count() - 1));
     Relayout();
-    EnsureVisible(tab_->focus);
+    if (!keepScroll) EnsureVisible(tab_->focus);
 }
 
 void FileList::Changed() {
@@ -277,7 +294,8 @@ void FileList::PaintItemCell(int i, const D2D1_RECT_F& r, bool details) {
         std::wstring sz;
         if (e.isDrive) sz = e.total ? util::FormatSizeShort(e.free) + L" 남음" : L"";
         else if (!e.isDir()) sz = util::FormatSizeShort(e.size);
-        float szW = sz.empty() ? 0 : MeasureText(fSmall_.Get(), sz) + 8;
+        // 칸마다 글자 폭을 재지 않고 고정 폭 (그리기 빠르게)
+        float szW = sz.empty() ? 0 : (e.isDrive ? 82.f : 50.f);
         Text(e.name, fName_.Get(), D2D1::RectF(x, r.top, right - szW, r.bottom), tc);
         if (!sz.empty()) Text(sz, fSmall_.Get(), D2D1::RectF(right - szW, r.top, right, r.bottom), c.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
         return;
@@ -350,6 +368,9 @@ void FileList::PaintEmptyState() {
     } else if (tab_->error) {
         msg = L"폴더를 열 수 없음\n" + util::ErrorText(tab_->error);
         emoji = L"1F6AB";
+    } else if (!tab_->filter.empty()) {
+        msg = L"'" + tab_->filter + L"'와(과) 맞는 항목 없음\nEsc를 누르면 거르기를 그만둠";
+        emoji = L"1F50D";
     } else msg = L"빈 폴더";
     float top = HeaderH() + 56;
     float cx = ClientW() / 2;
@@ -379,6 +400,15 @@ void FileList::OnPaint(ID2D1DeviceContext*) {
 }
 
 // ── 입력 ──
+int FileList::HeaderSplitAt(float x) const {
+    if (!tab_ || tab_->viewMode != 1) return -1;
+    float W = ClientW();
+    float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
+    float seps[4] = {xExt - 4, xSize - 4, xDate - 4, xAttr - 4};
+    for (int i = 0; i < 4; ++i) if (std::fabs(x - seps[i]) <= 4) return i;
+    return -1;
+}
+
 void FileList::HeaderClick(float x) {
     float W = ClientW();
     float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
@@ -387,6 +417,7 @@ void FileList::HeaderClick(float x) {
     else { tab_->sortKey = key; tab_->sortDesc = (key == 2 || key == 3); }
     std::wstring focusName = (tab_->focus >= 0 && tab_->focus < Count()) ? tab_->items[tab_->focus].name : L"";
     SortEntries(tab_->items, tab_->sortKey, tab_->sortDesc);
+    if (!tab_->filter.empty()) SortEntries(tab_->all, tab_->sortKey, tab_->sortDesc);
     for (int i = 0; i < Count(); ++i) if (tab_->items[i].name == focusName) { tab_->focus = i; break; }
     EnsureVisible(tab_->focus);
     Changed();
@@ -460,7 +491,28 @@ void FileList::OnLButtonDown(int px, int py, WPARAM keys, bool dbl) {
     host_->ListActivated(this);
     if (!tab_) return;
     float x = Dip(px), y = Dip(py);
-    if (tab_->viewMode == 1 && y < HeaderH()) { if (!dbl) HeaderClick(x); return; }
+    if (tab_->viewMode == 1 && y < HeaderH()) {
+        int sp = HeaderSplitAt(x);
+        if (sp >= 0) {
+            // 열 경계 끌기 시작 (두 번 누르면 기본 너비)
+            if (dbl) {
+                float def[4] = {64, 84, 124, 52};
+                float* w[4] = {&colExt_, &colSize_, &colDate_, &colAttr_};
+                *w[sp] = def[sp];
+                Cfg().colExt = (int)colExt_; Cfg().colSize = (int)colSize_; Cfg().colDate = (int)colDate_; Cfg().colAttr = (int)colAttr_;
+                Invalidate();
+                return;
+            }
+            splitDrag_ = sp;
+            splitStartX_ = x;
+            float* w[4] = {&colExt_, &colSize_, &colDate_, &colAttr_};
+            splitStartW_ = *w[sp];
+            SetCapture(hwnd_);
+            return;
+        }
+        if (!dbl) HeaderClick(x);
+        return;
+    }
     bool empty = false;
     int i = HitTest(x, y, &empty);
     bool ctrl = (keys & MK_CONTROL) != 0, shift = (keys & MK_SHIFT) != 0;
@@ -504,6 +556,14 @@ void FileList::OnLButtonDown(int px, int py, WPARAM keys, bool dbl) {
 void FileList::OnMouseMove(int px, int py, WPARAM) {
     if (!tab_) return;
     float x = Dip(px), y = Dip(py);
+    if (splitDrag_ >= 0) {
+        // 열은 오른쪽에 붙어 있어 경계를 왼쪽으로 끌면 오른쪽 열이 넓어짐
+        float* w[4] = {&colExt_, &colSize_, &colDate_, &colAttr_};
+        float mins[4] = {36, 40, 60, 36};
+        *w[splitDrag_] = std::clamp(splitStartW_ + (splitStartX_ - x), mins[splitDrag_], 400.f);
+        Invalidate();
+        return;
+    }
     if (banding_) {
         bandEnd_ = D2D1::Point2F(x, y);
         D2D1_RECT_F b = D2D1::RectF(std::min(bandStart_.x, x), std::min(bandStart_.y, y), std::max(bandStart_.x, x), std::max(bandStart_.y, y));
@@ -530,6 +590,12 @@ void FileList::OnMouseMove(int px, int py, WPARAM) {
 }
 
 void FileList::OnLButtonUp(int, int) {
+    if (splitDrag_ >= 0) {
+        splitDrag_ = -1;
+        ReleaseCapture();
+        Cfg().colExt = (int)colExt_; Cfg().colSize = (int)colSize_; Cfg().colDate = (int)colDate_; Cfg().colAttr = (int)colAttr_;
+        return;
+    }
     if (banding_) {
         banding_ = false;
         ReleaseCapture();
@@ -538,17 +604,17 @@ void FileList::OnLButtonUp(int, int) {
 }
 
 // ── 이름 바꾸기 ──
-void FileList::BeginRenameName(const std::wstring& name) {
+void FileList::BeginRenameName(const std::wstring& name, const std::wstring& initialText) {
     if (!tab_) return;
     for (int i = 0; i < Count(); ++i)
         if (CompareStringOrdinal(tab_->items[i].name.c_str(), -1, name.c_str(), -1, TRUE) == CSTR_EQUAL) {
             SetFocusIndex(i, true, false, false);
-            BeginRename(i);
+            BeginRename(i, initialText);
             return;
         }
 }
 
-void FileList::BeginRename(int index) {
+void FileList::BeginRename(int index, const std::wstring& initialText) {
     if (!tab_ || index < 0 || index >= Count() || tab_->items[index].isDrive) return;
     if (edit_) EndRename(false);
     EnsureVisible(index);
@@ -558,6 +624,7 @@ void FileList::BeginRename(int index) {
     editName_ = tab_->items[index].name;
     editPath_ = FullPath(index);
     if (!editFont_) {
+        gfx::EnsureGdiFonts();
         LOGFONTW lf{};
         lf.lfHeight = -PxI(12.5f);
         lf.lfCharSet = DEFAULT_CHARSET;
@@ -565,13 +632,15 @@ void FileList::BeginRename(int index) {
         wcscpy_s(lf.lfFaceName, gfx::BodyFont());
         editFont_ = CreateFontIndirectW(&lf);
     }
-    edit_ = CreateWindowExW(0, L"EDIT", editName_.c_str(), WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+    // 고쳐 쓰던 글자가 있으면(이름이 잘못돼 다시 연 경우) 그대로 이어서
+    const std::wstring& shown = initialText.empty() ? editName_ : initialText;
+    edit_ = CreateWindowExW(0, L"EDIT", shown.c_str(), WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
                             PxI(x), PxI(r.top), PxI(w), PxI(RowH()), hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
     SendMessageW(edit_, WM_SETFONT, (WPARAM)editFont_, TRUE);
     SetWindowSubclass(edit_, &FileList::EditProc, 1, (DWORD_PTR)this);
     const Entry& e = tab_->items[index];
-    int selEnd = (int)e.name.size();
-    if (!e.isDir()) { std::wstring stem = util::StripExtension(e.name); selEnd = (int)stem.size(); }
+    int selEnd = (int)shown.size();
+    if (!e.isDir()) { std::wstring stem = util::StripExtension(shown); selEnd = (int)stem.size(); }
     SendMessageW(edit_, EM_SETSEL, 0, selEnd);
     SetFocus(edit_);
 }
@@ -613,12 +682,14 @@ LRESULT CALLBACK FileList::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
 
 void FileList::ApplyIcons(uint64_t gen, std::vector<shell::IconResult>* r) {
     if (tab_ && gen == tab_->generation) {
+        std::unordered_map<std::wstring, size_t> byName;  // 정렬·거르기로 자리가 바뀐 경우에만 만듦
         for (auto& x : *r) {
             // 그사이 정렬이 바뀌었을 수 있어 이름으로 확인
             size_t i = x.item;
             if (i >= tab_->items.size() || (!tab_->items[i].isDrive && tab_->items[i].name != x.name)) {
-                i = tab_->items.size();
-                for (size_t k = 0; k < tab_->items.size(); ++k) if (tab_->items[k].name == x.name) { i = k; break; }
+                if (byName.empty()) for (size_t k = 0; k < tab_->items.size(); ++k) byName.emplace(tab_->items[k].name, k);
+                auto it = byName.find(x.name);
+                i = it == byName.end() ? tab_->items.size() : it->second;
             }
             if (i < tab_->items.size()) { tab_->items[i].icon = x.icon; tab_->items[i].iconExact = true; }
         }
@@ -665,6 +736,25 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         RevokeDragDrop(hwnd_);
         break;
+    case WM_CAPTURECHANGED:
+        // 끌기 도중 다른 창으로 넘어가면 끌기를 끝냄
+        if ((HWND)lp != hwnd_) {
+            if (banding_) { banding_ = false; Invalidate(); }
+            if (splitDrag_ >= 0) {
+                splitDrag_ = -1;
+                Cfg().colExt = (int)colExt_; Cfg().colSize = (int)colSize_; Cfg().colDate = (int)colDate_; Cfg().colAttr = (int)colAttr_;
+            }
+        }
+        return 0;
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT && tab_ && tab_->viewMode == 1) {
+            POINT p; GetCursorPos(&p); ScreenToClient(hwnd_, &p);
+            if ((Dip(p.y) < HeaderH() && HeaderSplitAt(Dip(p.x)) >= 0) || splitDrag_ >= 0) {
+                SetCursor(LoadCursor(nullptr, IDC_SIZEWE));
+                return TRUE;
+            }
+        }
+        break;
     case WM_LBUTTONDOWN: OnLButtonDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp, false); return 0;
     case WM_LBUTTONDBLCLK: OnLButtonDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp, true); return 0;
     case WM_LBUTTONUP: OnLButtonUp(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
@@ -690,6 +780,7 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         bool onItem;
         if (lp == -1) {
+            EnsureVisible(tab_->focus);
             D2D1_RECT_F r = ItemRect(tab_->focus);
             pt = {PxI(r.left + 30), PxI(r.bottom)};
             ClientToScreen(hwnd_, &pt);

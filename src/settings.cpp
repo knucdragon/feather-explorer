@@ -38,6 +38,10 @@ void Settings::Load() {
     activePane = GetI(L"Window", L"activePane", 0) ? 1 : 0;
     showHidden = GetI(L"View", L"showHidden", 0) != 0;
     theme = std::clamp(GetI(L"View", L"theme", 0), 0, 2);
+    colExt = std::clamp(GetI(L"View", L"colExt", 64), 36, 400);
+    colSize = std::clamp(GetI(L"View", L"colSize", 84), 40, 400);
+    colDate = std::clamp(GetI(L"View", L"colDate", 124), 60, 400);
+    colAttr = std::clamp(GetI(L"View", L"colAttr", 52), 36, 400);
     confirmMove = GetI(L"Operation", L"confirmMove", 1) != 0;
     winEHook = GetI(L"Operation", L"winEHook", 0) != 0;
     hotkeyMods = (UINT)GetI(L"Operation", L"hotkeyMods", MOD_CONTROL | MOD_ALT);
@@ -70,6 +74,7 @@ void Settings::Save() const {
     ki(L"maximized", maximized); ki(L"dual", dual); ki(L"split", (int)(split * 1000)); ki(L"activePane", activePane);
     sec(L"View");
     ki(L"showHidden", showHidden); ki(L"theme", theme);
+    ki(L"colExt", colExt); ki(L"colSize", colSize); ki(L"colDate", colDate); ki(L"colAttr", colAttr);
     sec(L"Operation");
     ki(L"confirmMove", confirmMove); ki(L"winEHook", winEHook);
     ki(L"hotkeyMods", (int)hotkeyMods); ki(L"hotkeyVk", (int)hotkeyVk); ki(L"trayTipShown", trayTipShown);

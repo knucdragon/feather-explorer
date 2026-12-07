@@ -52,38 +52,49 @@ HICON IconFromIndex(int index, bool large) {
     return ImageList_GetIcon(SmallImageList(large), index, ILD_TRANSPARENT);
 }
 
-IconLoader::IconLoader() { th_ = std::thread([this] { Loop(); }); }
+IconLoader::IconLoader() : st_(std::make_shared<State>()) {
+    done_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    HANDLE d = nullptr;
+    DuplicateHandle(GetCurrentProcess(), done_, GetCurrentProcess(), &d, 0, FALSE, DUPLICATE_SAME_ACCESS);
+    th_ = std::thread(&IconLoader::Loop, st_, d);
+}
 IconLoader::~IconLoader() {
-    { std::lock_guard<std::mutex> g(mu_); quit_ = true; q_.clear(); }
-    cv_.notify_all();
-    if (th_.joinable()) th_.join();
+    { std::lock_guard<std::mutex> g(st_->mu); st_->quit = true; st_->q.clear(); }
+    st_->cv.notify_all();
+    // 아이콘을 읽느라 멈춰 있으면(응답 없는 네트워크) 기다리지 않고 놓아줌 — 상태는 스레드가 함께 쥐고 있어 안전
+    if (th_.joinable()) {
+        if (!done_ || WaitForSingleObject(done_, 300) == WAIT_OBJECT_0) th_.join();
+        else th_.detach();
+    }
+    if (done_) CloseHandle(done_);
 }
 void IconLoader::Request(HWND hwnd, uint64_t gen, std::vector<std::pair<size_t, std::wstring>> items) {
     if (items.empty()) return;
-    { std::lock_guard<std::mutex> g(mu_); q_.push_back({hwnd, gen, std::move(items)}); }
-    cv_.notify_one();
+    { std::lock_guard<std::mutex> g(st_->mu); st_->q.push_back({hwnd, gen, std::move(items)}); }
+    st_->cv.notify_one();
 }
 void IconLoader::Cancel() {
-    std::lock_guard<std::mutex> g(mu_);
-    q_.clear();
+    std::lock_guard<std::mutex> g(st_->mu);
+    st_->q.clear();
 }
-void IconLoader::Loop() {
+void IconLoader::Loop(std::shared_ptr<State> st, HANDLE done) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     for (;;) {
         Job job;
         {
-            std::unique_lock<std::mutex> lk(mu_);
-            cv_.wait(lk, [&] { return quit_ || !q_.empty(); });
-            if (quit_) break;
-            job = std::move(q_.front());
-            q_.pop_front();
+            std::unique_lock<std::mutex> lk(st->mu);
+            st->cv.wait(lk, [&] { return st->quit || !st->q.empty(); });
+            if (st->quit) break;
+            job = std::move(st->q.front());
+            st->q.pop_front();
         }
         auto* out = new std::vector<IconResult>();
         ULONGLONG last = GetTickCount64();
         for (auto& it : job.items) {
             {
-                std::lock_guard<std::mutex> g(mu_);
-                if (quit_) break;
+                std::lock_guard<std::mutex> g(st->mu);
+                // 끝내기 또는 새 폴더로 바뀌어 다른 요청이 들어오면 지금 일은 그만둠
+                if (st->quit || !st->q.empty()) break;
             }
             int idx = ExactIconIndex(it.second);
             if (idx >= 0) out->push_back({it.first, idx, util::FileName(it.second)});
@@ -97,6 +108,7 @@ void IconLoader::Loop() {
         else delete out;
     }
     CoUninitialize();
+    if (done) { SetEvent(done); CloseHandle(done); }
 }
 
 // ── PIDL 묶음 ──
@@ -401,28 +413,32 @@ DWORD DropTarget::Effect(DWORD keys, POINTL pt, DWORD allowed) {
     POINT p{pt.x, pt.y};
     std::wstring target = cb_.targetAt ? cb_.targetAt(p) : L"";
     if (target.empty()) return DROPEFFECT_NONE;
-    // 자기 자신(또는 자기 하위 폴더) 위에 놓는 것 막기
-    bool allInTarget = !files_.empty();
-    for (auto& f : files_) {
-        if (util::PathEquals(f, target)) return DROPEFFECT_NONE;
-        if (util::IsSameOrInside(target, f)) {
-            DWORD a = GetFileAttributesW(util::LongPath(f).c_str());
-            if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return DROPEFFECT_NONE;
+    // 대상 폴더가 바뀔 때만 계산 (마우스를 움직일 때마다 파일 수천 개를 다시 따지지 않도록)
+    if (target != cacheTarget_) {
+        cacheTarget_ = target;
+        cacheBlocked_ = false;
+        cacheAllIn_ = !files_.empty();
+        for (auto& f : files_) {
+            // 자기 자신(또는 자기 하위 폴더) 위에 놓는 것 막기
+            if (util::PathEquals(f, target)) { cacheBlocked_ = true; break; }
+            if (util::IsSameOrInside(target, f)) {
+                DWORD a = GetFileAttributesW(util::LongPath(f).c_str());
+                if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) { cacheBlocked_ = true; break; }
+            }
+            if (cacheAllIn_ && !util::PathEquals(util::Parent(f), target)) cacheAllIn_ = false;
         }
-        if (!util::PathEquals(util::Parent(f), target)) allInTarget = false;
+        cacheSameVol_ = !files_.empty() && util::SameVolume(files_[0], target);
     }
+    if (cacheBlocked_) return DROPEFFECT_NONE;
     DWORD eff;
     if ((keys & MK_CONTROL) && (keys & MK_SHIFT)) eff = DROPEFFECT_LINK;
     else if (keys & MK_CONTROL) eff = DROPEFFECT_COPY;
     else if (keys & MK_SHIFT) eff = DROPEFFECT_MOVE;
     else if (keys & MK_ALT) eff = DROPEFFECT_LINK;
-    else {
-        bool same = !files_.empty() && util::SameVolume(files_[0], target);
-        eff = same ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
-    }
+    else eff = cacheSameVol_ ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
     if (!(allowed & eff)) eff = (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : (allowed & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
     // 이미 그 폴더에 있는 항목을 그 자리에 옮기는 것은 할 일 없음
-    if (allInTarget && eff == DROPEFFECT_MOVE && !(keys & MK_RBUTTON)) eff = DROPEFFECT_NONE;
+    if (cacheAllIn_ && eff == DROPEFFECT_MOVE && !(keys & MK_RBUTTON)) eff = DROPEFFECT_NONE;
     if (cb_.hover) cb_.hover(p, true);
     return eff;
 }
@@ -431,6 +447,7 @@ HRESULT DropTarget::DragEnter(IDataObject* obj, DWORD keys, POINTL pt, DWORD* ef
     obj_ = Com<IDataObject>(obj);
     if (obj) obj->AddRef();
     files_ = FilesFromDataObject(obj);
+    cacheTarget_.clear();
     lastKeys_ = keys;
     POINT p{pt.x, pt.y};
     if (helper_) helper_->DragEnter(hwnd_, obj, &p, *eff);
@@ -470,6 +487,7 @@ HRESULT DropTarget::DragLeave() {
     if (cb_.hover) cb_.hover({0, 0}, false);
     obj_.Reset();
     files_.clear();
+    cacheTarget_.clear();
     return S_OK;
 }
 
@@ -483,10 +501,12 @@ HRESULT DropTarget::Drop(IDataObject* obj, DWORD keys, POINTL pt, DWORD* eff) {
         return hr;
     }
     DWORD allowed = *eff;
-    DWORD e = files_.empty() ? DROPEFFECT_NONE : Effect(lastKeys_, pt, allowed);
+    // 놓는 순간의 Ctrl·Shift·Alt + 끌던 마우스 단추
+    DWORD k = (keys & (MK_CONTROL | MK_SHIFT | MK_ALT)) | (lastKeys_ & (MK_LBUTTON | MK_RBUTTON));
+    DWORD e = files_.empty() ? DROPEFFECT_NONE : Effect(k, pt, allowed);
     std::wstring target = cb_.targetAt ? cb_.targetAt(p) : L"";
     // 오른쪽 버튼으로 끌었으면 메뉴로 묻기
-    if (e != DROPEFFECT_NONE && (lastKeys_ & MK_RBUTTON)) {
+    if (e != DROPEFFECT_NONE && (k & MK_RBUTTON)) {
         std::vector<ui::MenuItem> items;
         auto add = [&](int id, const wchar_t* emoji, const wchar_t* text, bool ok) {
             ui::MenuItem m; m.id = id; m.emoji = emoji; m.text = text; m.disabled = !ok; items.push_back(m);
@@ -508,6 +528,7 @@ HRESULT DropTarget::Drop(IDataObject* obj, DWORD keys, POINTL pt, DWORD* eff) {
     }
     obj_.Reset();
     files_.clear();
+    cacheTarget_.clear();
     return S_OK;
 }
 

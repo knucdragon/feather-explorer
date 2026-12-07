@@ -24,6 +24,7 @@ IWICImagingFactory* WIC();
 
 const wchar_t* BodyFont();   // 프리텐다드 (없으면 맑은 고딕)
 const wchar_t* TitleFont();  // 페이퍼로지 (없으면 본문 글꼴)
+void EnsureGdiFonts();       // 윈도 입력 상자(이름 바꾸기·주소)에도 같은 글꼴을 쓰도록 처음 쓸 때 등록
 
 Com<IDWriteTextFormat> Format(float sizeDip, DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL,
                               const wchar_t* family = nullptr, bool noWrap = true, bool ellipsis = true);

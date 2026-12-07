@@ -21,18 +21,22 @@ class IconLoader {
 public:
     IconLoader();
     ~IconLoader();
-    // 요청: hwnd에 WM_APP_ICONSREADY(wParam=generation, lParam=std::vector<IconResult>*) 로 결과 전달
     // items: (목록 번호, 전체 경로)
     void Request(HWND hwnd, uint64_t generation, std::vector<std::pair<size_t, std::wstring>> items);
     void Cancel();
 private:
     struct Job { HWND hwnd; uint64_t gen; std::vector<std::pair<size_t, std::wstring>> items; };
-    void Loop();
+    // 작업 스레드와 함께 쓰는 상태 (응답 없는 네트워크 경로에서 끝날 때 기다리지 않고 놓아줄 수 있게 공유)
+    struct State {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::deque<Job> q;
+        bool quit = false;
+    };
+    static void Loop(std::shared_ptr<State> st, HANDLE done);
+    std::shared_ptr<State> st_;
     std::thread th_;
-    std::mutex mu_;
-    std::condition_variable cv_;
-    std::deque<Job> q_;
-    bool quit_ = false;
+    HANDLE done_ = nullptr;
 };
 
 // ── 실행 ──
@@ -96,6 +100,8 @@ private:
     Com<IDropTargetHelper> helper_;
     Com<IDropTarget> shellTarget_; // 파일이 아닌 데이터(메일 첨부 등)는 셸에 맡김
     DWORD lastKeys_ = 0;
+    std::wstring cacheTarget_;
+    bool cacheBlocked_ = false, cacheAllIn_ = false, cacheSameVol_ = false;
 };
 
 } // namespace shell

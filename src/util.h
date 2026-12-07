@@ -25,6 +25,9 @@ std::wstring ValidateName(const std::wstring& name);
 // "이름 (2).ext" 식으로 dir 안에서 겹치지 않는 이름 생성
 std::wstring UniqueName(const std::wstring& dir, const std::wstring& name, bool isDir);
 
+// 빠른 거르기: 이름이 조건에 맞는지 (대소문자 무시, 띄어 쓴 낱말은 모두 포함, * ? 무늬, 한글 초성 'ㅅㅇ' → '사업')
+bool MatchFilter(const std::wstring& name, const std::wstring& query);
+
 // ── 표시 형식 ──
 std::wstring FormatSize(uint64_t bytes);
 std::wstring FormatSizeShort(uint64_t bytes);

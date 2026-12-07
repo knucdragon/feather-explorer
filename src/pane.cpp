@@ -3,6 +3,8 @@
 #include "settings.h"
 #include "ui.h"
 #include <thread>
+#include <cmath>
+#include <unordered_map>
 
 using namespace gfx;
 
@@ -16,9 +18,30 @@ static const wchar_t* TabEmoji(const std::wstring& path) {
 }
 
 // ════════════════ TabBar ════════════════
+TabBar::~TabBar() {
+    if (hwnd_) RevokeDragDrop(hwnd_);
+    if (drop_) drop_->Release();
+}
+
 bool TabBar::Create(HWND parent) {
     if (!CreateChild(parent)) return false;
     f_ = Format(12.5f);
+    // 파일을 탭 위에 놓으면 그 탭의 폴더로. 잠시 머물면 그 탭을 열어 줌
+    shell::DropTarget::Callbacks cb;
+    cb.targetAt = [this](POINT pt) -> std::wstring {
+        ScreenToClient(hwnd_, &pt);
+        int h = HitTab(Dip(pt.x), nullptr);
+        if (h != dropTab_) { dropTab_ = h; dropSince_ = GetTickCount64(); Invalidate(); }
+        else if (h >= 0 && h != pane_->ActiveIndex() && GetTickCount64() - dropSince_ > 700) pane_->ActivateTab(h);
+        if (h < 0 || IsDrivesPath(pane_->TabAt(h)->path)) return L"";
+        return pane_->TabAt(h)->path;
+    };
+    cb.hover = [this](POINT, bool on) { if (!on && dropTab_ != -1) { dropTab_ = -1; Invalidate(); } };
+    cb.drop = [this](const std::vector<std::wstring>& files, const std::wstring& target, DWORD eff) {
+        pane_->Host()->ListDrop(&pane_->List(), files, target, eff);
+    };
+    drop_ = new shell::DropTarget(hwnd_, cb);
+    RegisterDragDrop(hwnd_, drop_);
     return true;
 }
 
@@ -26,7 +49,7 @@ std::vector<TabBar::Slot> TabBar::Layout() const {
     std::vector<Slot> v;
     int n = pane_->TabCount();
     if (n == 0) return v;
-    float avail = ClientW() - reserve_ - 44 - 8;
+    float avail = ClientW() - 44 - 8;
     float w = std::clamp(avail / n - 2, 56.f, 220.f);
     float x = 8;
     for (int i = 0; i < n; ++i) { v.push_back({x, w}); x += w + 2; }
@@ -59,17 +82,19 @@ void TabBar::OnPaint(ID2D1DeviceContext*) {
         bool act = i == pane_->ActiveIndex();
         D2D1_RECT_F r = D2D1::RectF(v[i].x, 6, v[i].x + v[i].w, H + 8);
         if (act) FillRound(r, 8, c.bg);
-        else if (i == hover_) FillRound(D2D1::RectF(r.left, r.top, r.right, H - 3), 8, c.hoverStrong);
+        else if (i == hover_ || i == dropTab_) FillRound(D2D1::RectF(r.left, r.top, r.right, H - 3), 8, c.hoverStrong);
+        if (i == dropTab_) StrokeRound(D2D1::RectF(r.left + 1, r.top + 1, r.right - 1, H - 4), 7, c.accent, 1.5f);
         else if (i + 1 != pane_->ActiveIndex() && i + 1 < (int)v.size()) LineV(r.right + 1, 13, H - 9, c.line);
         if (act && paneActive) FillRound(D2D1::RectF(r.left + 12, 6, r.right - 12, 8.5f), 1.2f, c.accent);
         const std::wstring& path = pane_->TabAt(i)->path;
+        bool filtered = !pane_->TabAt(i)->filter.empty();
         std::wstring title = DisplayName(path);
         if (title.empty()) title = L"(빈 탭)";
         bool showClose = (act || i == hover_) && pane_->TabCount() > 1;
         float cy = (6 + H) / 2;
         float ex = r.left + 10;
         bool roomy = v[i].w >= 84;
-        if (roomy) { Emoji(TabEmoji(path), D2D1::RectF(ex, cy - 8, ex + 16, cy + 8), act ? 1.f : 0.85f); ex += 22; }
+        if (roomy) { Emoji(filtered ? L"1F50D" : TabEmoji(path), D2D1::RectF(ex, cy - 8, ex + 16, cy + 8), act ? 1.f : 0.85f); ex += 22; }
         float tr = r.right - (showClose ? 26 : 10);
         Text(title, f_.Get(), D2D1::RectF(ex, 6, tr, H - 2), act ? c.text : c.text2);
         if (showClose) {
@@ -97,6 +122,21 @@ LRESULT TabBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_MOUSEMOVE: {
         float x = Dip(GET_X_LPARAM(lp));
+        // 탭을 끌어 순서 바꾸기
+        if (pressTab_ >= 0 && (wp & MK_LBUTTON)) {
+            if (!draggingTab_ && std::fabs(x - pressX_) > 6) { draggingTab_ = true; SetCapture(hwnd_); }
+            if (draggingTab_) {
+                auto v = Layout();
+                int to = pressTab_;
+                for (int i = 0; i < (int)v.size(); ++i) if (x >= v[i].x && x < v[i].x + v[i].w + 2) to = i;
+                if (x < (v.empty() ? 0 : v.front().x)) to = 0;
+                if (!v.empty() && x >= v.back().x + v.back().w) to = (int)v.size() - 1;
+                if (to != pressTab_) { pane_->MoveTab(pressTab_, to); pressTab_ = to; }
+                hover_ = pressTab_;
+                Invalidate();
+                return 0;
+            }
+        }
         bool oc = false;
         int h = HitTab(x, &oc);
         float px = PlusX();
@@ -114,7 +154,7 @@ LRESULT TabBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         int h = HitTab(x, &oc);
         if (h >= 0) {
             if (oc && pane_->TabCount() > 1) pane_->CloseTab(h);
-            else pane_->ActivateTab(h);
+            else { pane_->ActivateTab(h); pressTab_ = h; pressX_ = x; }
         } else {
             float px = PlusX();
             if (x >= px && x < px + 26) pane_->NewTab(pane_->Path());
@@ -122,6 +162,17 @@ LRESULT TabBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         SetFocus(pane_->List().hwnd());
         return 0;
     }
+    case WM_LBUTTONUP:
+        if (draggingTab_) ReleaseCapture();
+        draggingTab_ = false;
+        pressTab_ = -1;
+        return 0;
+    case WM_CAPTURECHANGED:
+        if ((HWND)lp != hwnd_) { draggingTab_ = false; pressTab_ = -1; }
+        return 0;
+    case WM_DESTROY:
+        RevokeDragDrop(hwnd_);
+        break;
     case WM_MBUTTONUP: {
         int h = HitTab(Dip(GET_X_LPARAM(lp)), nullptr);
         if (h >= 0 && pane_->TabCount() > 1) pane_->CloseTab(h);
@@ -150,6 +201,8 @@ LRESULT TabBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
 
 // ════════════════ AddressBar ════════════════
 AddressBar::~AddressBar() {
+    if (hwnd_) RevokeDragDrop(hwnd_);
+    if (drop_) drop_->Release();
     if (font_) DeleteObject(font_);
     if (editBrush_) DeleteObject(editBrush_);
 }
@@ -157,6 +210,25 @@ AddressBar::~AddressBar() {
 bool AddressBar::Create(HWND parent) {
     if (!CreateChild(parent)) return false;
     f_ = Format(13.f);
+    fChip_ = Format(12.f, DWRITE_FONT_WEIGHT_MEDIUM);
+    // 주소의 폴더 이름 위에 파일을 놓으면 그 폴더로
+    shell::DropTarget::Callbacks cb;
+    cb.targetAt = [this](POINT pt) -> std::wstring {
+        ScreenToClient(hwnd_, &pt);
+        float x = Dip(pt.x);
+        int hit = -1;
+        for (int i = 0; i < (int)crumbs_.size(); ++i)
+            if (crumbs_[i].w > 0 && x >= crumbs_[i].x && x < crumbs_[i].x + crumbs_[i].w) hit = i;
+        if (hit >= 0 && IsDrivesPath(crumbs_[hit].path)) hit = -1;
+        if (hit != dropCrumb_) { dropCrumb_ = hit; Invalidate(); }
+        return hit >= 0 ? crumbs_[hit].path : L"";
+    };
+    cb.hover = [this](POINT, bool on) { if (!on && dropCrumb_ != -1) { dropCrumb_ = -1; Invalidate(); } };
+    cb.drop = [this](const std::vector<std::wstring>& files, const std::wstring& target, DWORD eff) {
+        pane_->Host()->ListDrop(&pane_->List(), files, target, eff);
+    };
+    drop_ = new shell::DropTarget(hwnd_, cb);
+    RegisterDragDrop(hwnd_, drop_);
     return true;
 }
 
@@ -172,6 +244,16 @@ void AddressBar::BuildCrumbs() {
             crumbs_.push_back({p, label, 0, 0, 0});
         }
     }
+    // 글자 폭은 경로가 바뀔 때 한 번만 잼
+    for (auto& cr : crumbs_) cr.w = MeasureText(f_.Get(), cr.label) + 12;
+}
+
+D2D1_RECT_F AddressBar::FilterChip() const {
+    const std::wstring& f = pane_->Filter();
+    if (f.empty() || edit_) return D2D1::RectF(0, 0, 0, 0);
+    float W = ClientW(), H = ClientH();
+    float tw = std::min(MeasureText(fChip_.Get(), f) + 104.f, std::max(120.f, (W - startX_) * 0.5f));
+    return D2D1::RectF(W - 8 - 4 - tw, 8, W - 8 - 4, H - 8);
 }
 
 void AddressBar::OnPaint(ID2D1DeviceContext*) {
@@ -192,24 +274,40 @@ void AddressBar::OnPaint(ID2D1DeviceContext*) {
     FillRound(box, 8, c.bgSub);
     StrokeRound(D2D1::RectF(box.left + 0.5f, box.top + 0.5f, box.right - 0.5f, box.bottom - 0.5f), 8, edit_ ? c.accent : c.line,
                 edit_ ? 1.5f : 1.f);
-    if (edit_) return;
+    if (edit_) {
+        if (filterMode_) Emoji(L"1F50D", D2D1::RectF(box.left + 8, H / 2 - 8, box.left + 24, H / 2 + 8));
+        return;
+    }
     BuildCrumbs();
+    // 거르는 중이면 오른쪽 끝에 표시 (누르면 고치기, ✕ 누르면 그만)
+    D2D1_RECT_F chip = FilterChip();
+    float right = box.right;
+    if (chip.right > chip.left) {
+        FillRound(chip, 7, c.accentSoft, hoverChip_ ? 1.f : 0.85f);
+        Emoji(L"1F50D", D2D1::RectF(chip.left + 8, (chip.top + chip.bottom) / 2 - 7, chip.left + 22, (chip.top + chip.bottom) / 2 + 7));
+        std::wstring label = L"'" + pane_->Filter() + L"' " + std::to_wstring(t ? t->items.size() : 0) + L"개";
+        Text(label, fChip_.Get(), D2D1::RectF(chip.left + 28, chip.top, chip.right - 26, chip.bottom), c.accent);
+        float cx = chip.right - 13, cy = (chip.top + chip.bottom) / 2;
+        if (hoverChipX_) FillRound(D2D1::RectF(cx - 8, cy - 8, cx + 8, cy + 8), 4, c.select);
+        Cross(cx, cy, 7, c.accent, 1.4f);
+        right = chip.left - 6;
+    }
     // 너비 계산, 넘치면 앞쪽부터 감춤
-    float avail = box.right - box.left - 16;
-    std::vector<float> widths;
+    float avail = right - box.left - 16;
     float total = 0;
-    for (auto& cr : crumbs_) { float w = MeasureText(f_.Get(), cr.label) + 12 + 18; widths.push_back(w); total += w; }
+    for (auto& cr : crumbs_) total += cr.w + 18;
     size_t first = 0;
-    while (total > avail && first + 1 < crumbs_.size()) { total -= widths[first]; ++first; }
+    while (total > avail && first + 1 < crumbs_.size()) { total -= crumbs_[first].w + 18; ++first; }
     float x = box.left + 6;
     for (size_t i = 0; i < crumbs_.size(); ++i) {
         Crumb& cr = crumbs_[i];
-        if (i < first) { cr.w = 0; continue; }
-        float tw = widths[i] - 18;
-        cr.x = x; cr.w = tw; cr.sepX = x + tw;
+        if (i < first) { cr.x = -1000; cr.sepX = -1000; continue; }
+        float tw = cr.w;
+        cr.x = x; cr.sepX = x + tw;
         bool last = i + 1 == crumbs_.size();
-        if ((int)i == hoverCrumb_) FillRound(D2D1::RectF(x, 7, x + tw, H - 7), 6, c.hoverStrong);
-        Text(cr.label, f_.Get(), D2D1::RectF(x + 6, 4, x + tw - 4, H - 4), last ? c.text : c.text2);
+        if ((int)i == hoverCrumb_ || (int)i == dropCrumb_) FillRound(D2D1::RectF(x, 7, x + tw, H - 7), 6, c.hoverStrong);
+        if ((int)i == dropCrumb_) StrokeRound(D2D1::RectF(x + 0.5f, 7.5f, x + tw - 0.5f, H - 7.5f), 6, c.accent, 1.5f);
+        Text(cr.label, f_.Get(), D2D1::RectF(x + 6, 4, std::min(x + tw - 4, right), H - 4), last ? c.text : c.text2);
         if ((int)i == hoverSep_) FillRound(D2D1::RectF(cr.sepX, 7, cr.sepX + 18, H - 7), 6, c.hoverStrong);
         Chevron(cr.sepX + 9, H / 2, 8, 0, c.text3, 1.4f);
         x += tw + 18;
@@ -249,10 +347,10 @@ void AddressBar::ShowChildrenMenu(const std::wstring& path, float x) {
     if (cmd > 0 && cmd <= (int)targets.size()) pane_->Navigate(targets[cmd - 1]);
 }
 
-void AddressBar::BeginEdit() {
-    if (edit_) { SetFocus(edit_); return; }
+HWND AddressBar::MakeEdit(const std::wstring& text) {
     float W = ClientW(), H = ClientH();
     if (!font_) {
+        gfx::EnsureGdiFonts();
         LOGFONTW lf{};
         lf.lfHeight = -PxI(13.f);
         lf.lfCharSet = DEFAULT_CHARSET;
@@ -260,13 +358,33 @@ void AddressBar::BeginEdit() {
         wcscpy_s(lf.lfFaceName, gfx::BodyFont());
         font_ = CreateFontIndirectW(&lf);
     }
-    int ex = PxI(startX_ + 10), ey = PxI(H / 2 - 9.5f);
-    edit_ = CreateWindowExW(0, L"EDIT", IsDrivesPath(pane_->Path()) ? L"" : pane_->Path().c_str(),
-                            WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, ex, ey, PxI(W - 8 - 10) - ex, PxI(19), hwnd_, nullptr,
-                            GetModuleHandleW(nullptr), nullptr);
-    SendMessageW(edit_, WM_SETFONT, (WPARAM)font_, TRUE);
+    float left = startX_ + (filterMode_ ? 30 : 10);
+    int ex = PxI(left), ey = PxI(H / 2 - 9.5f);
+    HWND e = CreateWindowExW(0, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, ex, ey, PxI(W - 8 - 10) - ex, PxI(19), hwnd_,
+                             nullptr, GetModuleHandleW(nullptr), nullptr);
+    SendMessageW(e, WM_SETFONT, (WPARAM)font_, TRUE);
+    SetWindowSubclass(e, &AddressBar::EditProc, 1, (DWORD_PTR)this);
+    return e;
+}
+
+void AddressBar::BeginEdit() {
+    if (edit_ && !filterMode_) { SetFocus(edit_); return; }
+    if (edit_) EndEdit(true);   // 거르기 입력 중이었으면 거른 채로 두고 주소 입력으로
+    filterMode_ = false;
+    edit_ = MakeEdit(IsDrivesPath(pane_->Path()) ? L"" : pane_->Path());
     SHAutoComplete(edit_, SHACF_FILESYS_DIRS | SHACF_AUTOSUGGEST_FORCE_ON | SHACF_AUTOAPPEND_FORCE_OFF);
-    SetWindowSubclass(edit_, &AddressBar::EditProc, 1, (DWORD_PTR)this);
+    SendMessageW(edit_, EM_SETSEL, 0, -1);
+    SetFocus(edit_);
+    Invalidate();
+}
+
+void AddressBar::BeginFilter() {
+    if (edit_ && filterMode_) { SetFocus(edit_); return; }
+    if (IsDrivesPath(pane_->Path())) return;
+    if (edit_) EndEdit(false);
+    filterMode_ = true;
+    edit_ = MakeEdit(pane_->Filter());
+    SendMessageW(edit_, EM_SETCUEBANNER, TRUE, (LPARAM)L"이 폴더에서 거르기 · 초성(ㅅㅇ)·*.jpg도 됨 · Esc 그만");
     SendMessageW(edit_, EM_SETSEL, 0, -1);
     SetFocus(edit_);
     Invalidate();
@@ -300,11 +418,18 @@ void AddressBar::EndEdit(bool go) {
     int len = GetWindowTextLengthW(e);
     std::wstring s(len, L'\0');
     GetWindowTextW(e, s.data(), len + 1);
+    bool filter = filterMode_;
     edit_ = nullptr;
+    filterMode_ = false;
     RemoveWindowSubclass(e, &AddressBar::EditProc, 1);
     DestroyWindow(e);
     Invalidate();
     if (GetFocus() == nullptr || GetFocus() == e) SetFocus(pane_->List().hwnd());
+    if (filter) {
+        // 거르기: Esc(go=false)는 그만두기, 그 밖에는 거른 채로 목록으로
+        if (!go) pane_->SetFilter(L"");
+        return;
+    }
     if (!go) return;
     s = CleanTypedPath(s);
     if (s.empty()) return;
@@ -332,6 +457,8 @@ LRESULT CALLBACK AddressBar::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_P
     case WM_KEYDOWN:
         if (w == VK_RETURN) { self->EndEdit(true); return 0; }
         if (w == VK_ESCAPE) { self->EndEdit(false); return 0; }
+        // 거르는 중 ↓ 누르면 목록으로 (거른 채로)
+        if (w == VK_DOWN && self->filterMode_) { self->EndEdit(true); return 0; }
         break;
     case WM_CHAR:
         if (w == VK_RETURN || w == VK_ESCAPE) return 0;
@@ -351,8 +478,19 @@ LRESULT CALLBACK AddressBar::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_P
 LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
     case WM_APP_ENDEDIT:
-        if (edit_ && (HWND)lp == edit_ && GetFocus() != edit_) EndEdit(false);
+        // 초점을 잃으면: 주소 입력은 취소, 거르기는 거른 채로 닫음
+        if (edit_ && (HWND)lp == edit_ && GetFocus() != edit_) EndEdit(filterMode_);
         return 0;
+    case WM_COMMAND:
+        // 거르기 입력은 칠 때마다 바로 반영
+        if (HIWORD(wp) == EN_CHANGE && edit_ && (HWND)lp == edit_ && filterMode_) {
+            int len = GetWindowTextLengthW(edit_);
+            std::wstring s(len, L'\0');
+            GetWindowTextW(edit_, s.data(), len + 1);
+            pane_->SetFilter(s);
+            return 0;
+        }
+        break;
     case WM_CTLCOLOREDIT: {
         const auto& c = C();
         if (!editBrush_) editBrush_ = CreateSolidBrush(RGB((c.bgSub >> 16) & 0xFF, (c.bgSub >> 8) & 0xFF, c.bgSub & 0xFF));
@@ -362,33 +500,43 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return (LRESULT)editBrush_;
     }
     case WM_MOUSEMOVE: {
-        float x = Dip(GET_X_LPARAM(lp));
+        float x = Dip(GET_X_LPARAM(lp)), y = Dip(GET_Y_LPARAM(lp));
         int hb = -1, hc = -1, hs = -1;
+        D2D1_RECT_F chip = FilterChip();
+        bool onChip = chip.right > chip.left && x >= chip.left && x < chip.right && y >= chip.top && y < chip.bottom;
+        bool onChipX = onChip && x >= chip.right - 24;
         if (x < startX_) hb = std::min(2, (int)((x - 6) / 30.f));
-        else for (int i = 0; i < (int)crumbs_.size(); ++i) {
+        else if (!onChip) for (int i = 0; i < (int)crumbs_.size(); ++i) {
             auto& cr = crumbs_[i];
-            if (cr.w <= 0) continue;
             if (x >= cr.x && x < cr.x + cr.w) hc = i;
             else if (x >= cr.sepX && x < cr.sepX + 18) hs = i;
         }
-        if (hb != hoverBtn_ || hc != hoverCrumb_ || hs != hoverSep_) { hoverBtn_ = hb; hoverCrumb_ = hc; hoverSep_ = hs; Invalidate(); }
+        if (hb != hoverBtn_ || hc != hoverCrumb_ || hs != hoverSep_ || onChip != hoverChip_ || onChipX != hoverChipX_) {
+            hoverBtn_ = hb; hoverCrumb_ = hc; hoverSep_ = hs; hoverChip_ = onChip; hoverChipX_ = onChipX;
+            Invalidate();
+        }
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
         TrackMouseEvent(&tme);
         return 0;
     }
-    case WM_MOUSELEAVE: hoverBtn_ = hoverCrumb_ = hoverSep_ = -1; Invalidate(); return 0;
+    case WM_MOUSELEAVE: hoverBtn_ = hoverCrumb_ = hoverSep_ = -1; hoverChip_ = hoverChipX_ = false; Invalidate(); return 0;
     case WM_LBUTTONDOWN: {
         pane_->Host()->PaneActivated(pane_);
-        float x = Dip(GET_X_LPARAM(lp));
+        float x = Dip(GET_X_LPARAM(lp)), y = Dip(GET_Y_LPARAM(lp));
         if (x < startX_) {
             int b = (int)((x - 6) / 30.f);
             if (b == 0) pane_->Back(); else if (b == 1) pane_->Forward(); else if (b == 2) pane_->Up();
             SetFocus(pane_->List().hwnd());
             return 0;
         }
+        D2D1_RECT_F chip = FilterChip();
+        if (chip.right > chip.left && x >= chip.left && x < chip.right && y >= chip.top && y < chip.bottom) {
+            if (x >= chip.right - 24) { pane_->SetFilter(L""); SetFocus(pane_->List().hwnd()); }
+            else BeginFilter();
+            return 0;
+        }
         for (int i = 0; i < (int)crumbs_.size(); ++i) {
             auto& cr = crumbs_[i];
-            if (cr.w <= 0) continue;
             if (x >= cr.x && x < cr.x + cr.w) { pane_->Navigate(cr.path); SetFocus(pane_->List().hwnd()); return 0; }
             if (x >= cr.sepX && x < cr.sepX + 18) { ShowChildrenMenu(cr.path, cr.sepX); SetFocus(pane_->List().hwnd()); return 0; }
         }
@@ -400,6 +548,8 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         ui::MenuItem m;
         m.id = 1; m.emoji = L"1F4CB"; m.text = L"주소 복사"; m.disabled = IsDrivesPath(pane_->Path()); items.push_back(m);
         m = {}; m.id = 2; m.emoji = L"270F"; m.text = L"주소 편집"; m.hint = L"Ctrl+L"; items.push_back(m);
+        m = {}; m.id = 3; m.emoji = L"1F50D"; m.text = L"이 폴더에서 거르기"; m.hint = L"Ctrl+F"; m.disabled = IsDrivesPath(pane_->Path());
+        items.push_back(m);
         POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         ClientToScreen(hwnd_, &pt);
         int cmd = ui::PopupMenu(hwnd_, pt, items);
@@ -415,10 +565,20 @@ LRESULT AddressBar::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
                 CloseClipboard();
             }
         } else if (cmd == 2) BeginEdit();
+        else if (cmd == 3) BeginFilter();
         return 0;
     }
     case WM_SIZE:
-        if (edit_) EndEdit(false);
+        if (edit_) {
+            // 창 크기가 바뀌면 입력 상자 너비만 맞춤 (입력 중인 글자는 그대로)
+            RECT er; GetWindowRect(edit_, &er);
+            MapWindowPoints(nullptr, hwnd_, (POINT*)&er, 2);
+            SetWindowPos(edit_, nullptr, 0, 0, std::max(10, (int)LOWORD(lp) - PxI(18) - (int)er.left), (int)(er.bottom - er.top),
+                         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        break;
+    case WM_DESTROY:
+        RevokeDragDrop(hwnd_);
         break;
     }
     return D2DWindow::OnMessage(msg, wp, lp);
@@ -485,6 +645,8 @@ void Pane::Navigate(const std::wstring& rawPath, bool addHistory, const std::wst
     }
     t->path = path;
     t->items.clear();
+    t->all.clear();
+    t->filter.clear();     // 다른 폴더로 가면 거르기는 풂
     t->error = 0;
     t->focus = t->top = t->anchor = 0;
     t->restoreFocus = focusName;
@@ -579,48 +741,117 @@ void Pane::OnLoaded(Listing* L) {
         t->restoreSelect.clear();
         for (auto& e : t->items) if (e.selected) t->restoreSelect.insert(util::Lower(e.name));
         t->restoreFocus = (t->focus >= 0 && t->focus < (int)t->items.size()) ? t->items[t->focus].name : L"";
+        t->restoreAnchor = (t->anchor >= 0 && t->anchor < (int)t->items.size()) ? t->items[t->anchor].name : L"";
     }
+    bool background = t->restoreFromCurrent;   // 뒤에서 다시 읽은 것(파일 변경 감지 등) → 보던 자리 유지
     t->loading = false;
     t->error = L->error;
     int oldTop = t->top, oldFocus = t->focus;
-    t->items = std::move(L->items);
+    std::vector<Entry> fresh = std::move(L->items);
     delete L;
-    SortEntries(t->items, t->sortKey, t->sortDesc);
-    int focus = -1;
-    for (int i = 0; i < (int)t->items.size(); ++i) {
-        Entry& e = t->items[i];
+    SortEntries(fresh, t->sortKey, t->sortDesc);
+    for (auto& e : fresh)
         if (!t->restoreSelect.empty() && t->restoreSelect.count(util::Lower(e.name))) e.selected = true;
+    if (t->filter.empty()) t->items = std::move(fresh);
+    else { t->all = std::move(fresh); ApplyFilter(t); }
+    int focus = -1, anchor = -1;
+    for (int i = 0; i < (int)t->items.size(); ++i) {
+        const Entry& e = t->items[i];
         if (focus < 0 && !t->restoreFocus.empty() && CompareStringOrdinal(e.name.c_str(), -1, t->restoreFocus.c_str(), -1, TRUE) == CSTR_EQUAL)
             focus = i;
+        if (anchor < 0 && !t->restoreAnchor.empty() && CompareStringOrdinal(e.name.c_str(), -1, t->restoreAnchor.c_str(), -1, TRUE) == CSTR_EQUAL)
+            anchor = i;
     }
     if (focus < 0) focus = t->restoreKeepView ? std::min(oldFocus, (int)t->items.size() - 1) : 0;
-    t->focus = t->anchor = std::max(0, focus);
+    t->focus = std::max(0, focus);
+    t->anchor = anchor >= 0 ? anchor : t->focus;
     t->top = t->restoreKeepView ? oldTop : 0;
     t->restoreSelect.clear();
     t->restoreFocus.clear();
+    t->restoreAnchor.clear();
     t->restoreKeepView = false;
     t->restoreFromCurrent = false;
     bool again = t->reloadAgain;
     t->reloadAgain = false;
     if (t == Active()) {
-        list_.OnItemsChanged();
-        // 실제 아이콘이 필요한 항목 (실행 파일·바로 가기·드라이브)
-        std::vector<std::pair<size_t, std::wstring>> req;
-        for (size_t i = 0; i < t->items.size(); ++i) {
-            const Entry& e = t->items[i];
-            if (shell::NeedsExactIcon(e.name, e.isDir(), e.isDrive)) req.push_back({i, list_.FullPath((int)i)});
-        }
-        icons_.Cancel();
-        icons_.Request(list_.hwnd(), t->generation, std::move(req));
+        list_.OnItemsChanged(background);
+        RequestIcons(t);
         addr_.Refresh();
         if (!pendingRename.empty()) {
-            list_.BeginRenameName(pendingRename);
+            std::wstring name = std::move(pendingRename);
             pendingRename.clear();
+            // 새로 만든 항목이 거르기에 걸려 안 보이면 거르기를 풀고 이름 바꾸기
+            if (!t->filter.empty() && !util::MatchFilter(name, t->filter)) SetFilter(L"");
+            list_.BeginRenameName(name);
         }
         if (again) Refresh(true);
     }
     tabs_bar_.Invalidate();
     host_->PaneChanged(this);
+}
+
+void Pane::RequestIcons(TabState* t) {
+    // 실제 아이콘이 필요한 항목 (실행 파일·바로 가기·드라이브)
+    std::vector<std::pair<size_t, std::wstring>> req;
+    for (size_t i = 0; i < t->items.size(); ++i) {
+        const Entry& e = t->items[i];
+        if (!e.iconExact && shell::NeedsExactIcon(e.name, e.isDir(), e.isDrive)) req.push_back({i, list_.FullPath((int)i)});
+    }
+    icons_.Cancel();
+    icons_.Request(list_.hwnd(), t->generation, std::move(req));
+}
+
+// 거르기 적용: all(폴더 전체)에서 맞는 항목만 items로. 보이지 않는 항목은 선택을 풀어 둠
+// (보이지 않는 선택 항목이 지우기·옮기기에 끼어들지 않도록)
+void Pane::ApplyFilter(TabState* t) {
+    t->items.clear();
+    for (auto& e : t->all) {
+        if (util::MatchFilter(e.name, t->filter)) t->items.push_back(e);
+        else e.selected = false;
+    }
+}
+
+void Pane::SetFilter(const std::wstring& text) {
+    TabState* t = Active();
+    if (!t || IsDrivesPath(t->path)) return;
+    std::wstring nf = util::Trim(text);
+    if (nf == t->filter) return;
+    std::wstring focusName = (t->focus >= 0 && t->focus < (int)t->items.size()) ? t->items[t->focus].name : L"";
+    if (t->filter.empty()) {
+        t->all = std::move(t->items);   // 처음 거르기 시작: 지금 목록 전체를 보관
+    } else {
+        // 거른 목록에서 바꾼 선택·아이콘을 전체 목록에 되돌려 놓음
+        std::unordered_map<std::wstring, const Entry*> seen;
+        for (auto& e : t->items) seen.emplace(e.name, &e);
+        for (auto& e : t->all) {
+            auto it = seen.find(e.name);
+            if (it != seen.end()) { e.selected = it->second->selected; e.icon = it->second->icon; e.iconExact = it->second->iconExact; }
+        }
+    }
+    t->filter = nf;
+    if (nf.empty()) { t->items = std::move(t->all); t->all.clear(); }
+    else ApplyFilter(t);
+    // 포커스는 같은 항목이 남아 있으면 그대로, 없으면 맨 위
+    t->focus = 0;
+    for (int i = 0; i < (int)t->items.size(); ++i) if (t->items[i].name == focusName) { t->focus = i; break; }
+    t->anchor = t->focus;
+    t->top = 0;
+    list_.OnItemsChanged();
+    RequestIcons(t);
+    addr_.Invalidate();
+    tabs_bar_.Invalidate();
+    host_->PaneChanged(this);
+}
+
+void Pane::MoveTab(int from, int to) {
+    int n = (int)tabs_.size();
+    if (from < 0 || from >= n || to < 0 || to >= n || from == to) return;
+    TabState* act = Active();
+    auto t = std::move(tabs_[from]);
+    tabs_.erase(tabs_.begin() + from);
+    tabs_.insert(tabs_.begin() + to, std::move(t));
+    for (int i = 0; i < n; ++i) if (tabs_[i].get() == act) active_ = i;
+    tabs_bar_.Invalidate();
 }
 
 void Pane::NewTab(const std::wstring& pathIn, bool activate) {

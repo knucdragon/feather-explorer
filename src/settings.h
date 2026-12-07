@@ -21,6 +21,7 @@ struct Settings {
     // 표시
     bool showHidden = false;
     int theme = 0;                    // 0 윈도 설정 따라가기, 1 밝게, 2 어둡게
+    int colExt = 64, colSize = 84, colDate = 124, colAttr = 52;  // 자세히 보기 열 너비(DIP)
     // 동작
     bool confirmMove = true;          // 끌어 놓아 이동할 때 확인
     bool winEHook = false;            // Win+E 대체

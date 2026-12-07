@@ -24,7 +24,12 @@ struct TabState {
     bool restoreKeepView = false;
     bool restoreFromCurrent = false;         // 다시 읽기가 끝날 때의 선택·포커스를 이어감
     bool reloadAgain = false;                // 읽는 동안 또 바뀜 → 끝나면 한 번 더 읽음
+    std::wstring restoreAnchor;              // Shift 선택 기준점 이어가기
     float colWidthHint = 0;                  // 여러 열 목록의 열 너비
+    // 빠른 거르기 (Ctrl+F): items 에는 맞는 항목만, all 에는 폴더 전체
+    std::wstring filter;
+    std::vector<Entry> all;
+    size_t totalCount() const { return filter.empty() ? items.size() : all.size(); }
 };
 
 class FileList;
@@ -62,11 +67,11 @@ public:
     std::vector<int> SelectedIndexes() const;  // 실제로 선택한 항목만 (지우기·복사 등)
     std::vector<int> TargetIndexes() const;    // 선택이 없으면 포커스 항목 (열기 등)
     std::wstring FullPath(int index) const;
-    void BeginRename(int index);
-    void BeginRenameName(const std::wstring& name);
+    void BeginRename(int index, const std::wstring& initialText = L"");
+    void BeginRenameName(const std::wstring& name, const std::wstring& initialText = L"");
     bool Renaming() const { return edit_ != nullptr; }
     void Relayout();
-    void OnItemsChanged();     // 새 목록 반영
+    void OnItemsChanged(bool keepScroll = false);     // 새 목록 반영 (keepScroll: 뒤에서 다시 읽은 경우 보던 자리 유지)
     void ApplyIcons(uint64_t gen, std::vector<shell::IconResult>* r);
     void SetDropHighlight(int index) { if (dropHi_ != index) { dropHi_ = index; Invalidate(); } }
     int HitTest(float xDip, float yDip, bool* onEmpty = nullptr) const;
@@ -102,6 +107,8 @@ private:
     void OnMouseMove(int x, int y, WPARAM keys);
     void OnLButtonUp(int x, int y);
     void HeaderClick(float x);
+    int HeaderSplitAt(float x) const;   // 열 경계 (0 확장자 앞 · 1 크기 앞 · 2 날짜 앞 · 3 속성 앞), 없으면 -1
+    void PositionEdit();
     void Changed();
 
     // 이름 바꾸기 편집 상자
@@ -131,6 +138,8 @@ private:
     int wheelAccum_ = 0;
     // 클릭 후 선택 정리
     int pendingSingle_ = -1;
-    // 자세히 보기 열 너비
+    // 자세히 보기 열 너비 (머리글 경계를 끌어 조절 · 설정에 저장)
     float colExt_ = 64, colSize_ = 84, colDate_ = 124, colAttr_ = 52;
+    int splitDrag_ = -1;
+    float splitStartX_ = 0, splitStartW_ = 0;
 };
