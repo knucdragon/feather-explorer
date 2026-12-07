@@ -14,7 +14,7 @@ jobs:
       - name: 빌드 (MSVC, Release)
         shell: pwsh
         run: |
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build -A x64
           cmake --build build --config Release --parallel
 
       - name: 파일 작업 자동 시험
