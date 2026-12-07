@@ -717,13 +717,13 @@ bool CommandBar::Create(HWND parent) {
     btns_ = {
         {kCmdNewFolder, L"1F4C1", L"새 폴더", 0, false, false},
         {kCmdCut, L"2702", L"잘라내기", 1, false, false},
-        {kCmdCopy, L"1F4D1", L"복사", 1, false, false},
-        {kCmdPaste, L"1F4CB", L"붙여넣기", 1, false, false},
+        {kCmdCopy, nullptr, L"복사", 1, false, false},
+        {kCmdPaste, nullptr, L"붙여넣기", 1, false, false},
         {kCmdRename, L"270F", L"이름 바꾸기", 1, false, false},
         {kCmdDelete, L"1F5D1", L"삭제", 1, false, false},
         {kCmdSort, nullptr, L"정렬", 2, true, false},
         {kCmdView, nullptr, L"보기", 2, true, false},
-        {kCmdUndo, L"21A9", L"되돌리기", 3, false, false},
+        {kCmdUndo, nullptr, L"되돌리기", 3, false, false},
         {kCmdQuick, L"26A1", L"퀵메뉴", 3, false, false},
         {kCmdMore, nullptr, L"", 3, false, false},
         {kCmdPreview, L"1F3DE", L"미리보기", 4, false, true},
@@ -804,7 +804,9 @@ void CommandBar::OnPaint(ID2D1DeviceContext*) {
         float cy = (r.top + r.bottom) / 2, ix = b.x + (b.showLabel && b.label[0] ? 10 : (b.w - (b.drop ? 10 : 0) - 18) / 2);
         UINT32 g = enabled ? c.text2 : c.disabled;
         if (b.emoji) Emoji(b.emoji, D2D1::RectF(ix, cy - 9, ix + 18, cy + 9), enabled ? 1.f : 0.35f);
-        else if (b.cmd == kCmdSort) {
+        else if (b.cmd == kCmdCopy || b.cmd == kCmdPaste || b.cmd == kCmdUndo) {
+            LineIcon(b.cmd == kCmdCopy ? kIconCopy : b.cmd == kCmdPaste ? kIconPaste : kIconUndo, ix + 9, cy, g);
+        } else if (b.cmd == kCmdSort) {
             // ↑↓
             float ax = ix + 5, bx = ix + 13;
             LineV(ax, cy - 6, cy + 6, g, 1.5f); Chevron(ax, cy - 4, 7, 3, g, 1.5f);

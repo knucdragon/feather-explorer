@@ -302,11 +302,17 @@ void FileList::PaintItemCell(int i, const D2D1_RECT_F& r, bool details) {
         return;
     }
     float W = r.right;
-    float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
-    if (xExt < x + 80) xExt = x + 80;
+    float xs[4];
+    bool sh[4];
+    ColumnX(W, xs, sh);
+    float xExt = xs[0], xSize = xs[1], xDate = xs[2], xAttr = xs[3];
+    if (e.isDrive) {
+        // 내 PC는 열이 둘(이름 · 위치·남은 공간)
+        xExt = std::max(W - colAttr_ - colDate_ - colSize_ - colExt_, x + 80);
+    }
     std::wstring nameShown = e.name;
     std::wstring ext;
-    if (!e.isDir()) {
+    if (!e.isDir() && sh[0]) {   // 확장자 열을 감췄으면 이름에 붙여 보여 줌
         ext = util::Extension(e.name);
         if (!ext.empty()) nameShown = util::StripExtension(e.name);
     }
@@ -328,14 +334,24 @@ void FileList::PaintItemCell(int i, const D2D1_RECT_F& r, bool details) {
         }
         return;
     }
-    Text(ext, fSmall_.Get(), D2D1::RectF(xExt, r.top, xSize - 6, r.bottom), c.text3);
-    std::wstring sz;
-    if (e.isDrive) sz = e.total ? util::FormatSize(e.free) + L" / " + util::FormatSize(e.total) : L"";
-    else if (!e.isDir()) sz = util::FormatSize(e.size);
-    Text(sz, fSmall_.Get(), D2D1::RectF(xSize, r.top, xDate - 10, r.bottom), c.text2, DWRITE_TEXT_ALIGNMENT_TRAILING);
-    if (!e.isDrive) {
-        Text(util::FormatTime(e.mtime), fSmall_.Get(), D2D1::RectF(xDate, r.top, xAttr - 6, r.bottom), c.text2);
-        Text(util::FormatAttrs(e.attrs), fSmall_.Get(), D2D1::RectF(xAttr, r.top, W - 4, r.bottom), c.text3);
+    if (sh[0]) Text(ext, fSmall_.Get(), D2D1::RectF(xExt, r.top, xSize - 6, r.bottom), c.text3);
+    if (sh[1] && !e.isDir()) Text(util::FormatSize(e.size), fSmall_.Get(), D2D1::RectF(xSize, r.top, xDate - 10, r.bottom), c.text2, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    if (sh[2]) Text(util::FormatTime(e.mtime), fSmall_.Get(), D2D1::RectF(xDate, r.top, xAttr - 6, r.bottom), c.text2);
+    if (sh[3]) Text(util::FormatAttrs(e.attrs), fSmall_.Get(), D2D1::RectF(xAttr, r.top, W - 4, r.bottom), c.text3);
+}
+
+void FileList::ColumnX(float W, float x[4], bool show[4]) const {
+    const float cw[4] = {colExt_, colSize_, colDate_, colAttr_};
+    const int hideOrder[4] = {3, 0, 1, 2};
+    for (int i = 0; i < 4; ++i) show[i] = true;
+    for (int k = 0;; ++k) {
+        float pos = W;
+        for (int i = 3; i >= 0; --i) {
+            if (show[i]) pos -= cw[i];
+            x[i] = pos;
+        }
+        if (pos - 28 >= 170 || k == 4) return;
+        show[hideOrder[k]] = false;
     }
 }
 
@@ -346,9 +362,8 @@ void FileList::PaintDetails() {
     D2D1_RECT_F h = D2D1::RectF(0, 0, W, HeaderH());
     Fill(h, c.bgSub);
     LineH(0, W, HeaderH() - 0.5f, c.line);
-    float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
-    if (xExt < 108) xExt = 108;
     if (IsDrivesPath(tab_->path)) {
+        float xExt = std::max(W - colAttr_ - colDate_ - colSize_ - colExt_, 108.f);
         // 내 PC: 정렬 없이 고정 순서라 머리글도 단순하게
         Text(L"이름", fHeader_.Get(), D2D1::RectF(28, 0, xExt - 8, HeaderH()), c.text2);
         Text(L"위치 · 남은 공간", fHeader_.Get(), D2D1::RectF(xExt, 0, W - 6, HeaderH()), c.text2);
@@ -357,13 +372,17 @@ void FileList::PaintDetails() {
         for (int i = tab_->top; i < Count() && i < tab_->top + vis; ++i) PaintItemCell(i, ItemRect(i), true);
         return;
     }
-    struct Col { const wchar_t* t; float x, w; int key; DWRITE_TEXT_ALIGNMENT al; };
-    Col cols[] = {{L"이름", 28, xExt - 28, 0, DWRITE_TEXT_ALIGNMENT_LEADING},
-                  {L"확장자", xExt, colExt_, 1, DWRITE_TEXT_ALIGNMENT_LEADING},
-                  {L"크기", xSize, colSize_ - 10, 2, DWRITE_TEXT_ALIGNMENT_TRAILING},
-                  {L"수정한 날짜", xDate, colDate_, 3, DWRITE_TEXT_ALIGNMENT_LEADING},
-                  {L"속성", xAttr, colAttr_, 4, DWRITE_TEXT_ALIGNMENT_LEADING}};
+    float xs[4];
+    bool sh[4];
+    ColumnX(W, xs, sh);
+    struct Col { const wchar_t* t; float x, w; int key; DWRITE_TEXT_ALIGNMENT al; bool show; };
+    Col cols[] = {{L"이름", 28, xs[0] - 28, 0, DWRITE_TEXT_ALIGNMENT_LEADING, true},
+                  {L"확장자", xs[0], colExt_, 1, DWRITE_TEXT_ALIGNMENT_LEADING, sh[0]},
+                  {L"크기", xs[1], colSize_ - 10, 2, DWRITE_TEXT_ALIGNMENT_TRAILING, sh[1]},
+                  {L"수정한 날짜", xs[2], colDate_, 3, DWRITE_TEXT_ALIGNMENT_LEADING, sh[2]},
+                  {L"속성", xs[3], colAttr_, 4, DWRITE_TEXT_ALIGNMENT_LEADING, sh[3]}};
     for (auto& col : cols) {
+        if (!col.show) continue;
         UINT32 tc = (tab_->sortKey == col.key) ? c.accent : c.text2;
         Text(col.t, fHeader_.Get(), D2D1::RectF(col.x, 0, col.x + col.w, HeaderH()), tc, col.al);
         if (tab_->sortKey == col.key) {
@@ -429,17 +448,19 @@ void FileList::OnPaint(ID2D1DeviceContext*) {
 // ── 입력 ──
 int FileList::HeaderSplitAt(float x) const {
     if (!tab_ || tab_->viewMode != 1 || IsDrivesPath(tab_->path)) return -1;
-    float W = ClientW();
-    float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
-    float seps[4] = {xExt - 4, xSize - 4, xDate - 4, xAttr - 4};
-    for (int i = 0; i < 4; ++i) if (std::fabs(x - seps[i]) <= 4) return i;
+    float xs[4];
+    bool sh[4];
+    ColumnX(ClientW(), xs, sh);
+    for (int i = 0; i < 4; ++i) if (sh[i] && std::fabs(x - (xs[i] - 4)) <= 4) return i;
     return -1;
 }
 
 void FileList::HeaderClick(float x) {
-    float W = ClientW();
-    float xAttr = W - colAttr_, xDate = xAttr - colDate_, xSize = xDate - colSize_, xExt = xSize - colExt_;
-    int key = x >= xAttr ? 4 : x >= xDate ? 3 : x >= xSize ? 2 : x >= xExt ? 1 : 0;
+    float xs[4];
+    bool sh[4];
+    ColumnX(ClientW(), xs, sh);
+    int key = 0;
+    for (int i = 3; i >= 0 && key == 0; --i) if (sh[i] && x >= xs[i]) key = i + 1;
     if (tab_->sortKey == key) SetSort(key, !tab_->sortDesc);
     else SetSort(key, key == 2 || key == 3);
 }

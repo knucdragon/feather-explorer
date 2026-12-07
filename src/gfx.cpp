@@ -462,6 +462,29 @@ void D2DWindow::Arc(float cx, float cy, float r, float startDeg, float sweepDeg,
     }
 }
 
+void D2DWindow::LineIcon(int kind, float cx, float cy, UINT32 rgb) {
+    const float w = 1.5f;
+    if (kind == kIconCopy) {
+        // 뒤 장(왼쪽 위)은 꺾인 선, 앞 장(오른쪽 아래)은 둥근 사각형
+        Line({cx - 6.5f, cy + 3.5f}, {cx - 6.5f, cy - 5.f}, rgb, w);
+        Arc(cx - 4.5f, cy - 5.f, 2.f, 180, 90, rgb, w);
+        Line({cx - 4.5f, cy - 7.f}, {cx + 3.5f, cy - 7.f}, rgb, w);
+        StrokeRound(D2D1::RectF(cx - 3.5f, cy - 3.5f, cx + 6.5f, cy + 7.5f), 2.f, rgb, w);
+    } else if (kind == kIconPaste) {
+        StrokeRound(D2D1::RectF(cx - 6.f, cy - 5.5f, cx + 6.f, cy + 7.5f), 2.f, rgb, w);
+        FillRound(D2D1::RectF(cx - 3.f, cy - 8.f, cx + 3.f, cy - 4.f), 1.5f, rgb);
+        Line({cx - 2.5f, cy + 0.5f}, {cx + 2.5f, cy + 0.5f}, rgb, w);
+        Line({cx - 2.5f, cy + 3.5f}, {cx + 1.f, cy + 3.5f}, rgb, w);
+    } else if (kind == kIconUndo) {
+        // 왼쪽을 가리키는 화살 + 오른쪽으로 감아 내려오는 꼬리
+        Arc(cx + 1.f, cy, 4.5f, 270, 180, rgb, w);
+        Line({cx + 1.f, cy - 4.5f}, {cx - 6.f, cy - 4.5f}, rgb, w);
+        Line({cx + 1.f, cy + 4.5f}, {cx - 3.5f, cy + 4.5f}, rgb, w);
+        Line({cx - 6.f, cy - 4.5f}, {cx - 3.f, cy - 7.5f}, rgb, w);
+        Line({cx - 6.f, cy - 4.5f}, {cx - 3.f, cy - 1.5f}, rgb, w);
+    }
+}
+
 void D2DWindow::Circle(float cx, float cy, float r, UINT32 rgb, float w) {
     brush_->SetColor(Col(rgb));
     dc_->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx, cy), r, r), brush_.Get(), w);

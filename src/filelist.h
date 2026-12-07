@@ -110,6 +110,9 @@ private:
     void OnLButtonUp(int x, int y);
     void HeaderClick(float x);
     int HeaderSplitAt(float x) const;   // 열 경계 (0 확장자 앞 · 1 크기 앞 · 2 날짜 앞 · 3 속성 앞), 없으면 -1
+    // 자세히 보기 열 왼쪽 끝 x[0 확장자 1 크기 2 날짜 3 속성]. 좁으면 속성 → 확장자 → 크기 → 날짜 순으로 감춰
+    // 이름 칸을 넉넉히 남김 (감춘 열은 너비 0, show=false)
+    void ColumnX(float W, float x[4], bool show[4]) const;
     void PositionEdit();
     void Changed();
 

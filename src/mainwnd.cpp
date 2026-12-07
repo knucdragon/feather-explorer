@@ -278,7 +278,8 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
             if (on[i]) FillRound(r, 7, c.accentSoft);
             else if (hoverStatus_ == i && !dim[i]) FillRound(r, 7, c.hoverStrong);
             float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
-            Emoji(em[i], D2D1::RectF(cx - 8, cy - 8, cx + 8, cy + 8), dim[i] ? 0.35f : 1.f);
+            if (i == 2) LineIcon(kIconUndo, cx, cy, dim[i] ? c.disabled : c.text2);   // 밝은 바탕에서도 또렷하게 선 아이콘
+            else Emoji(em[i], D2D1::RectF(cx - 8, cy - 8, cx + 8, cy + 8), dim[i] ? 0.35f : 1.f);
         }
     }
 
