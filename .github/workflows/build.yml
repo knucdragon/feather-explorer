@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -50,3 +53,11 @@ jobs:
           path: |
             dist/*.msi
             dist/*.zip
+
+      - name: 릴리스로 올리기
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          gh release create "v$v" dist/*.msi dist/*.zip --title "깃털 탐색기 $v" --notes "자동 빌드 · 파일 작업 시험 통과" --prerelease
