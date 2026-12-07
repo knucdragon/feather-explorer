@@ -883,6 +883,20 @@ std::wstring VolumeRootOf(const std::wstring& path) {
     return L"";
 }
 
+// 짧은 이름(RUNNER~1 등)이 섞인 경로를 긴 이름으로 — 휴지통에는 긴 이름으로 기록되므로 맞춰 봄
+std::wstring LongForm(const std::wstring& p) {
+    std::wstring par = util::Parent(p);
+    if (par.empty()) return p;
+    std::wstring lp = LongPath(par);
+    DWORD n = GetLongPathNameW(lp.c_str(), nullptr, 0);
+    if (!n) return p;
+    std::wstring buf(n, L'\0');
+    DWORD m = GetLongPathNameW(lp.c_str(), buf.data(), n);
+    if (!m || m >= n) return p;
+    buf.resize(m);
+    return Join(util::Normalize(buf), util::FileName(p));
+}
+
 } // namespace
 
 RestoreResult RestoreRecycled(const std::vector<std::wstring>& originals, const FILETIME& sinceFt) {
@@ -895,6 +909,7 @@ RestoreResult RestoreRecycled(const std::vector<std::wstring>& originals, const 
     std::vector<std::wstring> touched;
     for (auto& o : originals) {
         std::wstring orig = util::Normalize(o);
+        std::wstring origLong = LongForm(orig);
         std::wstring root = VolumeRootOf(orig);
         if (sid.empty() || root.empty()) { rr.failures.push_back({orig, L"휴지통 위치를 찾지 못함"}); continue; }
         std::wstring key = util::Lower(root);
@@ -924,7 +939,10 @@ RestoreResult RestoreRecycled(const std::vector<std::wstring>& originals, const 
         }
         BinEntry* best = nullptr;
         for (auto& e : it->second) {
-            if (e.used || CompareStringOrdinal(e.original.c_str(), -1, orig.c_str(), -1, TRUE) != CSTR_EQUAL) continue;
+            if (e.used) continue;
+            if (CompareStringOrdinal(e.original.c_str(), -1, orig.c_str(), -1, TRUE) != CSTR_EQUAL &&
+                CompareStringOrdinal(e.original.c_str(), -1, origLong.c_str(), -1, TRUE) != CSTR_EQUAL)
+                continue;
             if (GetFileAttributesW(LongPath(e.data).c_str()) == INVALID_FILE_ATTRIBUTES) continue;
             if (!best || e.when > best->when) best = &e;
         }
