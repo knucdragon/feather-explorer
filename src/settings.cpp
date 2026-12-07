@@ -23,10 +23,6 @@ static std::wstring GetS(const wchar_t* sec, const wchar_t* key, const wchar_t* 
     GetPrivateProfileStringW(sec, key, def, buf, 4096, IniPath().c_str());
     return buf;
 }
-static void PutS(const wchar_t* sec, const wchar_t* key, const std::wstring& v) {
-    WritePrivateProfileStringW(sec, key, v.c_str(), IniPath().c_str());
-}
-static void PutI(const wchar_t* sec, const wchar_t* key, int v) { PutS(sec, key, std::to_wstring(v)); }
 
 void Settings::Load() {
     std::wstring ini = IniPath();
@@ -41,6 +37,7 @@ void Settings::Load() {
     if (split < 0.1f || split > 0.9f) split = 0.5f;
     activePane = GetI(L"Window", L"activePane", 0) ? 1 : 0;
     showHidden = GetI(L"View", L"showHidden", 0) != 0;
+    theme = std::clamp(GetI(L"View", L"theme", 0), 0, 2);
     confirmMove = GetI(L"Operation", L"confirmMove", 1) != 0;
     winEHook = GetI(L"Operation", L"winEHook", 0) != 0;
     hotkeyMods = (UINT)GetI(L"Operation", L"hotkeyMods", MOD_CONTROL | MOD_ALT);
@@ -62,34 +59,36 @@ void Settings::Load() {
     }
 }
 
+// 한꺼번에 임시 파일로 쓴 뒤 바꿔 끼움 (쓰다가 꺼져도 설정 파일이 깨지지 않도록)
 void Settings::Save() const {
-    std::wstring ini = IniPath();
-    // 유니코드(UTF-16) INI가 되도록 BOM으로 시작하는 빈 파일을 먼저 만듦
-    if (GetFileAttributesW(ini.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        HANDLE h = CreateFileW(ini.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (h != INVALID_HANDLE_VALUE) { DWORD wr; WORD bom = 0xFEFF; WriteFile(h, &bom, 2, &wr, nullptr); CloseHandle(h); }
-    }
-    PutI(L"Window", L"x", x); PutI(L"Window", L"y", y);
-    PutI(L"Window", L"w", w); PutI(L"Window", L"h", h);
-    PutI(L"Window", L"maximized", maximized);
-    PutI(L"Window", L"dual", dual);
-    PutI(L"Window", L"split", (int)(split * 1000));
-    PutI(L"Window", L"activePane", activePane);
-    PutI(L"View", L"showHidden", showHidden);
-    PutI(L"Operation", L"confirmMove", confirmMove);
-    PutI(L"Operation", L"winEHook", winEHook);
-    PutI(L"Operation", L"hotkeyMods", (int)hotkeyMods);
-    PutI(L"Operation", L"hotkeyVk", (int)hotkeyVk);
-    PutI(L"Operation", L"trayTipShown", trayTipShown);
+    std::wstring t;
+    auto sec = [&](const wchar_t* name) { t += L"["; t += name; t += L"]\r\n"; };
+    auto kv = [&](const wchar_t* k, const std::wstring& v) { t += k; t += L"="; t += v; t += L"\r\n"; };
+    auto ki = [&](const wchar_t* k, long long v) { kv(k, std::to_wstring(v)); };
+    sec(L"Window");
+    ki(L"x", x); ki(L"y", y); ki(L"w", w); ki(L"h", h);
+    ki(L"maximized", maximized); ki(L"dual", dual); ki(L"split", (int)(split * 1000)); ki(L"activePane", activePane);
+    sec(L"View");
+    ki(L"showHidden", showHidden); ki(L"theme", theme);
+    sec(L"Operation");
+    ki(L"confirmMove", confirmMove); ki(L"winEHook", winEHook);
+    ki(L"hotkeyMods", (int)hotkeyMods); ki(L"hotkeyVk", (int)hotkeyVk); ki(L"trayTipShown", trayTipShown);
     for (int p = 0; p < 2; ++p) {
-        std::wstring sec = L"Pane" + std::to_wstring(p);
-        WritePrivateProfileStringW(sec.c_str(), nullptr, nullptr, ini.c_str()); // 구역 비우기
+        std::wstring name = L"Pane" + std::to_wstring(p);
+        sec(name.c_str());
         const PaneSettings& ps = pane[p];
-        PutI(sec.c_str(), L"tabCount", (int)ps.tabs.size());
-        for (size_t i = 0; i < ps.tabs.size(); ++i) PutS(sec.c_str(), (L"tab" + std::to_wstring(i)).c_str(), ps.tabs[i]);
-        PutI(sec.c_str(), L"activeTab", ps.activeTab);
-        PutI(sec.c_str(), L"viewMode", ps.viewMode);
-        PutI(sec.c_str(), L"sortKey", ps.sortKey);
-        PutI(sec.c_str(), L"sortDesc", ps.sortDesc);
+        ki(L"tabCount", (long long)ps.tabs.size());
+        for (size_t i = 0; i < ps.tabs.size(); ++i) kv((L"tab" + std::to_wstring(i)).c_str(), ps.tabs[i]);
+        ki(L"activeTab", ps.activeTab); ki(L"viewMode", ps.viewMode); ki(L"sortKey", ps.sortKey); ki(L"sortDesc", ps.sortDesc);
     }
+    std::wstring ini = IniPath(), tmp = ini + L".tmp";
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    WORD bom = 0xFEFF;
+    DWORD wr = 0;
+    bool ok = WriteFile(h, &bom, 2, &wr, nullptr) && WriteFile(h, t.data(), (DWORD)(t.size() * sizeof(wchar_t)), &wr, nullptr);
+    FlushFileBuffers(h);
+    CloseHandle(h);
+    if (ok) MoveFileExW(tmp.c_str(), ini.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    else DeleteFileW(tmp.c_str());
 }

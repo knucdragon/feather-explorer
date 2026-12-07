@@ -277,6 +277,52 @@ static void TestDeleteJunctionSafe() {
     CHECK(ReadAll(Join(s, L"real\\중요.txt")) == "important");
 }
 
+static void TestCopyJunctionMakesRealFolder() {
+    wprintf(L"[링크 폴더 복사: 실제 폴더로 복사, 원본 폴더에 사본 안 생김]\n");
+    auto s = Fresh(L"jc"), d = Fresh(L"jc_dst");
+    MkDir(Join(s, L"real"));
+    WriteFile(Join(s, L"real\\a.txt"), "a");
+    if (!MakeJunction(Join(s, L"link"), Join(s, L"real"))) { wprintf(L"  (정션 불가 환경이라 건너뜀)\n"); return; }
+    AutoHost h; h.conflict = ops::ConflictAction::Rename;
+    auto r = RunOp(ops::Kind::Copy, {Join(s, L"link")}, d, h);
+    CHECK(r.failures.empty());
+    DWORD a = GetFileAttributesW(LongPath(Join(d, L"link")).c_str());
+    CHECK(a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) && !(a & FILE_ATTRIBUTE_REPARSE_POINT));
+    CHECK(ReadAll(Join(d, L"link\\a.txt")) == "a");
+    CHECK(h.conflicts == 0);
+    CHECK(!Exists(Join(s, L"real\\a (2).txt")));
+}
+
+static void TestSameFileThroughLink() {
+    wprintf(L"[링크로 본 같은 파일에 덮어쓰기·이동: 원본 보존]\n");
+    auto s = Fresh(L"sf");
+    MkDir(Join(s, L"dir"));
+    WriteFile(Join(s, L"dir\\f.txt"), "only copy");
+    if (!MakeJunction(Join(s, L"j"), Join(s, L"dir"))) { wprintf(L"  (정션 불가 환경이라 건너뜀)\n"); return; }
+    {
+        AutoHost h; h.conflict = ops::ConflictAction::Overwrite;
+        auto r = RunOp(ops::Kind::Move, {Join(s, L"dir\\f.txt")}, Join(s, L"j"), h);
+        CHECK(ReadAll(Join(s, L"dir\\f.txt")) == "only copy");
+        (void)r;
+    }
+    {
+        AutoHost h; h.conflict = ops::ConflictAction::Overwrite;
+        auto r = RunOp(ops::Kind::Copy, {Join(s, L"dir\\f.txt")}, Join(s, L"j"), h);
+        CHECK(r.failures.empty());
+        CHECK(ReadAll(Join(s, L"dir\\f.txt")) == "only copy");
+        CHECK(ReadAll(Join(s, L"dir\\f (2).txt")) == "only copy");
+    }
+    {
+        // 링크를 거쳐 자기 하위 폴더로 복사하는 것도 차단
+        MkDir(Join(s, L"P")); MkDir(Join(s, L"P\\C"));
+        if (MakeJunction(Join(s, L"toC"), Join(s, L"P\\C"))) {
+            AutoHost h;
+            auto r = RunOp(ops::Kind::Copy, {Join(s, L"P")}, Join(s, L"toC"), h);
+            CHECK(!r.fatal.empty());
+        }
+    }
+}
+
 static void TestLockedFile() {
     wprintf(L"[사용 중 파일: 실패 보고, 임시 파일 없음]\n");
     auto s = Fresh(L"lk_src"), d = Fresh(L"lk_dst");
@@ -341,6 +387,17 @@ static void TestCrossVolumeMove() {
     CHECK(ReadAll(Join(d, L"F\\a.txt")) == "a");
     CHECK(!Exists(Join(s, L"F")));
     CHECK(CountTempParts(d) == 0);
+    // 같은 드라이브처럼 보이지만 정션으로 다른 드라이브를 가리키는 폴더로 이동
+    MkDir(Join(d, L"via"));
+    WriteFile(Join(s, L"x.txt"), "x");
+    if (MakeJunction(Join(s, L"toD"), Join(d, L"via"))) {
+        AutoHost h2;
+        auto r2 = RunOp(ops::Kind::Move, {Join(s, L"x.txt")}, Join(s, L"toD"), h2);
+        CHECK(r2.failures.empty());
+        CHECK(ReadAll(Join(d, L"via\\x.txt")) == "x");
+        CHECK(!Exists(Join(s, L"x.txt")));
+        RmTree(Join(s, L"toD"));
+    }
     RmTree(d);
 }
 
@@ -365,6 +422,8 @@ int wmain() {
     TestMoveSameVolume();
     TestMoveMergeKeepsSkipped();
     TestDeleteJunctionSafe();
+    TestCopyJunctionMakesRealFolder();
+    TestSameFileThroughLink();
     TestLockedFile();
     TestCancel();
     TestLongPath();

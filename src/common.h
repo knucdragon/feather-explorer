@@ -36,7 +36,11 @@
 
 #define APP_NAME L"깃털 탐색기"
 #define APP_ID L"FeatherExplorer"
-#define APP_VERSION L"0.1.0"
+// 빌드할 때 CMake가 FE_VERSION="0.2.N"을 넘겨줌
+#ifndef FE_VERSION
+#define FE_VERSION "0.0.0"
+#endif
+#define APP_VERSION L"" FE_VERSION
 
 // 최소 COM 스마트 포인터 (MinGW·MSVC 공통)
 template <class T>
@@ -79,4 +83,5 @@ enum : UINT {
     WM_APP_OPS_DONE,         // 작업 완료
     WM_APP_NAVIGATE,         // 경로 이동 요청 (lParam = new std::wstring)
     WM_APP_FOCUSLIST,
+    WM_APP_ENDEDIT,          // 입력 상자 초점 잃음 → 편집 끝내기 (늦춰서 처리)
 };

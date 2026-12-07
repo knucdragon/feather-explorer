@@ -17,6 +17,7 @@ class TabBar : public gfx::D2DWindow {
 public:
     explicit TabBar(Pane* p) : pane_(p) {}
     bool Create(HWND parent);
+    void SetReserveRight(float dip) { if (reserve_ != dip) { reserve_ = dip; Invalidate(); } } // 창 단추 자리
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
@@ -29,6 +30,7 @@ private:
     Com<IDWriteTextFormat> f_;
     int hover_ = -1;
     bool hoverClose_ = false, hoverPlus_ = false;
+    float reserve_ = 0;
 };
 
 class AddressBar : public gfx::D2DWindow {
@@ -38,6 +40,7 @@ public:
     bool Create(HWND parent);
     void BeginEdit();
     void Refresh() { crumbs_.clear(); Invalidate(); }
+    bool Editing() const { return edit_ != nullptr; }
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
@@ -55,20 +58,24 @@ private:
     int hoverCrumb_ = -1, hoverSep_ = -1;
     HWND edit_ = nullptr;
     HFONT font_ = nullptr;
+    HBRUSH editBrush_ = nullptr;
     float startX_ = 0;
+protected:
+    void OnThemeChanged() override { if (editBrush_) { DeleteObject(editBrush_); editBrush_ = nullptr; } }
 };
 
 class Pane {
 public:
     Pane(int id, PaneHost* host) : id_(id), host_(host), tabs_bar_(this), addr_(this), list_(host) {}
     bool Create(HWND parent);
-    void Layout(int x, int y, int w, int h);
+    void Layout(int x, int y, int w, int h, int tabReserveRight = 0);  // tabReserveRight: 창 단추 자리(픽셀)
     void Show(bool on);
     int Id() const { return id_; }
     PaneHost* Host() { return host_; }
     FileList& List() { return list_; }
     AddressBar& Address() { return addr_; }
     TabBar& Tabs() { return tabs_bar_; }
+    void ThemeChanged() { tabs_bar_.ThemeChanged(); addr_.ThemeChanged(); list_.ThemeChanged(); }
 
     // 탭
     int TabCount() const { return (int)tabs_.size(); }

@@ -47,7 +47,6 @@ public:
     void Stop();
     const std::wstring& Path() const { return path_; }
 private:
-    std::thread th_;
     HANDLE stop_ = nullptr;
     std::wstring path_;
 };

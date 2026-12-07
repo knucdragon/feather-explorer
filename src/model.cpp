@@ -108,32 +108,39 @@ std::wstring DisplayName(const std::wstring& path) {
 }
 
 void DirWatcher::Watch(const std::wstring& path, HWND notify, UINT msg, WPARAM tag) {
-    if (util::PathEquals(path, path_) && th_.joinable()) return;
+    if (util::PathEquals(path, path_) && stop_) return;
     Stop();
     path_ = path;
     if (IsDrivesPath(path)) return;
     stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    HANDLE stopEvt = stop_;
+    if (!stop_) return;
+    // 감시 스레드는 자기 몫의 핸들을 따로 가짐 → 멈출 때 기다리지 않고 바로 놓아줄 수 있음
+    // (응답 없는 네트워크 폴더에서 화면이 멈추지 않도록)
+    HANDLE stopEvt = nullptr;
+    if (!DuplicateHandle(GetCurrentProcess(), stop_, GetCurrentProcess(), &stopEvt, 0, FALSE, DUPLICATE_SAME_ACCESS)) {
+        CloseHandle(stop_); stop_ = nullptr; return;
+    }
     std::wstring p = path;
-    th_ = std::thread([p, notify, msg, tag, stopEvt]() {
+    std::thread([p, notify, msg, tag, stopEvt]() {
         HANDLE ch = FindFirstChangeNotificationW(util::LongPath(p).c_str(), FALSE,
             FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE |
             FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_ATTRIBUTES);
-        if (ch == INVALID_HANDLE_VALUE) return;
-        HANDLE hs[2] = {ch, stopEvt};
-        for (;;) {
-            DWORD r = WaitForMultipleObjects(2, hs, FALSE, INFINITE);
-            if (r != WAIT_OBJECT_0) break;
-            PostMessageW(notify, msg, tag, 0);
-            if (!FindNextChangeNotification(ch)) break;
+        if (ch != INVALID_HANDLE_VALUE) {
+            HANDLE hs[2] = {ch, stopEvt};
+            for (;;) {
+                DWORD r = WaitForMultipleObjects(2, hs, FALSE, INFINITE);
+                if (r != WAIT_OBJECT_0) break;
+                if (WaitForSingleObject(stopEvt, 0) == WAIT_OBJECT_0) break;
+                PostMessageW(notify, msg, tag, 0);
+                if (!FindNextChangeNotification(ch)) break;
+            }
+            FindCloseChangeNotification(ch);
         }
-        FindCloseChangeNotification(ch);
-    });
+        CloseHandle(stopEvt);
+    }).detach();
 }
 
 void DirWatcher::Stop() {
-    if (stop_) SetEvent(stop_);
-    if (th_.joinable()) th_.join();
-    if (stop_) { CloseHandle(stop_); stop_ = nullptr; }
+    if (stop_) { SetEvent(stop_); CloseHandle(stop_); stop_ = nullptr; }
     path_.clear();
 }

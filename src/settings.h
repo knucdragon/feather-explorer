@@ -20,6 +20,7 @@ struct Settings {
     PaneSettings pane[2];
     // 표시
     bool showHidden = false;
+    int theme = 0;                    // 0 윈도 설정 따라가기, 1 밝게, 2 어둡게
     // 동작
     bool confirmMove = true;          // 끌어 놓아 이동할 때 확인
     bool winEHook = false;            // Win+E 대체

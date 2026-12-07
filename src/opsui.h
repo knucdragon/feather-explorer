@@ -1,16 +1,15 @@
-// 파일 작업 화면: 진행 창, 같은 이름 처리 창, 오류 창, 실패 목록, 확인 창
+// 파일 작업 화면: 진행 창, 같은 이름 처리 창, 오류 창, 실패 목록
 #pragma once
-#include "gfx.h"
+#include "ui.h"
 #include "fileops.h"
 #include <thread>
 
 namespace ui {
-// 확인 창. danger면 기본 버튼이 '아니요'
-bool Confirm(HWND owner, const std::wstring& title, const std::wstring& body, const std::wstring& yes, bool danger);
-void Info(HWND owner, const std::wstring& title, const std::wstring& body, bool warn = false);
 ops::ConflictAnswer AskConflict(HWND owner, const ops::ConflictInfo& c, ops::Kind kind);
 ops::ErrorAction AskError(HWND owner, const std::wstring& path, DWORD err, const std::wstring& what);
 void ShowFailures(HWND owner, const std::wstring& title, const std::vector<ops::Failure>& f);
+// 화면 확인용 견본
+DialogSpec ConflictSpec(const ops::ConflictInfo& c, ops::Kind kind);
 }
 
 class Job;
@@ -51,7 +50,9 @@ public:
     bool Paused() const { return paused_; }
     void Cancel() { cancel_ = true; paused_ = false; }
     std::wstring Title() const;
+    const wchar_t* Emoji() const;
     ULONGLONG StartTick() const { return start_; }
+    HWND DialogOwner() const;   // UI 스레드에서만
     std::function<void(Job*)> onDone;
     std::unique_ptr<ProgressWindow> window;
     bool shownWindow = false;
@@ -77,6 +78,7 @@ public:
     void OnDone(LPARAM lp);        // WM_APP_OPS_DONE
     void Tick();                   // 진행 창 표시 여부 확인 (타이머)
     void CancelAll();
+    void ThemeChanged();
 private:
     HWND main_ = nullptr;
     std::vector<std::unique_ptr<Job>> jobs_;

@@ -9,4 +9,7 @@ bool IsWinEHookOn();
 // 기본 윈도 탐색기로 폴더 열기 (Win+E 대체를 켜 두었을 때의 예외 경로)
 void OpenInWindowsExplorer(const std::wstring& path);
 std::wstring ExePath();
+// 윈도에 로그인할 때 트레이에 미리 띄우기 (현재 사용자 시작 프로그램)
+bool SetAutoStart(bool on);
+bool IsAutoStartOn();
 }

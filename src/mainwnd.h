@@ -1,4 +1,4 @@
-// 메인 창: 두 창(듀얼 패널), 상태 줄, 단축키, 트레이 상주, 전역 단축키
+// 메인 창: 두 창(듀얼 패널), 탭을 올린 제목 표시줄, 상태 줄, 단축키, 트레이 상주, 전역 단축키
 #pragma once
 #include "pane.h"
 #include "opsui.h"
@@ -12,6 +12,8 @@ public:
     void ShowMain();
     void ToggleMain();
     void Quit(bool force = false);
+    void ApplyTheme();
+    void RunShots(const std::wstring& dir);   // 화면 확인용 그림 저장
 
     // PaneHost / FileListHost
     void PaneActivated(Pane* p) override;
@@ -24,7 +26,7 @@ public:
     bool ListKey(FileList*, UINT vk, bool ctrl, bool shift, bool alt) override;
     void ListSelectionChanged(FileList*) override;
     void ListContextMenu(FileList*, POINT screenPt, bool onItem, bool extended) override;
-    void ListRename(FileList*, int index, const std::wstring& newName) override;
+    void ListRename(FileList*, const std::wstring& fromPath, const std::wstring& newName) override;
     void ListDrop(FileList*, const std::vector<std::wstring>& files, const std::wstring& targetDir, DWORD effect) override;
     bool ListIsActive(FileList* l) override;
 
@@ -38,20 +40,29 @@ private:
     Pane* PaneOf(FileList* l);
     void LayoutChildren();
     float StatusH() const { return 28.f; }
+    float TabH() const { return 38.f; }
+    float CapW() const { return 46.f; }
+    D2D1_RECT_F CapBtn(int i) const;   // 0 최소화 1 최대화 2 닫기
     D2D1_RECT_F SplitterRect() const;
     D2D1_RECT_F MenuBtnRect() const;
+    LRESULT HitTest(LPARAM lp);
     void SetActive(int i);
     void UpdateTitle();
+    std::vector<ui::MenuItem> AppMenuItems();
+    void RunAppMenuCommand(int cmd);
+    void ShowAbout();
 
     // 명령
     std::vector<std::wstring> SelectedPaths(Pane& p);
+    void OpenPath(Pane& p, const std::wstring& full, bool isDir, bool newTab);
     void OpenEntry(Pane& p, int index, bool newTab);
     void StartJob(ops::Kind kind, std::vector<std::wstring> sources, const std::wstring& dest, bool fromCut = false);
     void CopyMoveToOther(bool move);
-    void CopyMoveToFolder(bool move);
+    void CopyMoveToFolder(bool move, std::vector<std::wstring> paths = {});
     void DeleteSelected(bool permanent);
+    void DeletePaths(const std::vector<std::wstring>& paths, bool permanent);
     void NewFolder();
-    void ClipboardPut(bool cut);
+    void ClipboardPut(bool cut, std::vector<std::wstring> paths = {});
     void Paste();
     void CopyPaths();
     void ToggleHidden();
@@ -59,6 +70,9 @@ private:
     void ToggleDual();
     void SwitchPane();
     void MakeShortcuts(const std::vector<std::wstring>& files, const std::wstring& dir);
+    void ToggleWinE();
+    void ToggleAutoStart();
+    void SetThemeMode(int mode);
 
     // 트레이·단축키
     void AddTray();
@@ -75,6 +89,7 @@ private:
     bool quitting_ = false;
     bool draggingSplit_ = false;
     bool hoverMenu_ = false;
+    int capHover_ = -1, capPress_ = -1;
     UINT taskbarCreated_ = 0;
     Com<IDWriteTextFormat> fStatus_, fStatusB_;
     HWND ipc_ = nullptr;

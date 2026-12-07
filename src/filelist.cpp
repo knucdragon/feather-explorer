@@ -1,6 +1,7 @@
 #include "filelist.h"
 #include "util.h"
 #include <cmath>
+#include <uxtheme.h>
 
 using namespace gfx;
 
@@ -8,6 +9,14 @@ FileList::~FileList() {
     if (hwnd_) RevokeDragDrop(hwnd_);
     if (drop_) drop_->Release();
     if (editFont_) DeleteObject(editFont_);
+    if (editBrush_) DeleteObject(editBrush_);
+}
+
+void FileList::OnThemeChanged() {
+    // 스크롤 막대도 테마를 따름
+    SetWindowTheme(hwnd_, IsDark() ? L"DarkMode_Explorer" : L"Explorer", nullptr);
+    if (editBrush_) { DeleteObject(editBrush_); editBrush_ = nullptr; }
+    iconBmps_.clear();
 }
 
 bool FileList::Create(HWND parent) {
@@ -15,7 +24,7 @@ bool FileList::Create(HWND parent) {
     fName_ = Format(12.5f);
     fSmall_ = Format(11.5f);
     fHeader_ = Format(11.5f, DWRITE_FONT_WEIGHT_MEDIUM);
-    fBig_ = Format(13.5f, DWRITE_FONT_WEIGHT_MEDIUM, nullptr, false, false);
+    fBig_ = WrapFormat(13.5f, DWRITE_FONT_WEIGHT_MEDIUM);
     shell::DropTarget::Callbacks cb;
     cb.targetAt = [this](POINT pt) -> std::wstring {
         if (!tab_ || IsDrivesPath(tab_->path)) {
@@ -35,6 +44,7 @@ bool FileList::Create(HWND parent) {
     cb.currentFolder = [this]() -> std::wstring { return tab_ && !IsDrivesPath(tab_->path) ? tab_->path : L""; };
     drop_ = new shell::DropTarget(hwnd_, cb);
     RegisterDragDrop(hwnd_, drop_);
+    OnThemeChanged();
     return true;
 }
 
@@ -214,7 +224,12 @@ std::vector<int> FileList::SelectedIndexes() const {
     std::vector<int> v;
     if (!tab_) return v;
     for (int i = 0; i < Count(); ++i) if (tab_->items[i].selected) v.push_back(i);
-    if (v.empty() && Count() > 0 && tab_->focus >= 0 && tab_->focus < Count()) v.push_back(tab_->focus);
+    return v;
+}
+
+std::vector<int> FileList::TargetIndexes() const {
+    std::vector<int> v = SelectedIndexes();
+    if (v.empty() && tab_ && Count() > 0 && tab_->focus >= 0 && tab_->focus < Count()) v.push_back(tab_->focus);
     return v;
 }
 
@@ -327,14 +342,19 @@ void FileList::PaintList() {
 void FileList::PaintEmptyState() {
     const auto& c = C();
     std::wstring msg;
+    const wchar_t* emoji = L"1F4C2";
     if (tab_->loading) {
         if (GetTickCount64() - tab_->loadStart < 250) return;
         msg = L"불러오는 중…";
-    }
-    else if (tab_->error) msg = L"폴더를 열 수 없습니다\n" + util::ErrorText(tab_->error);
-    else msg = L"빈 폴더";
-    float top = HeaderH() + 40;
-    Text(msg, fBig_.Get(), D2D1::RectF(0, top, ClientW(), top + 60), c.text3, DWRITE_TEXT_ALIGNMENT_CENTER);
+        emoji = L"23F3";
+    } else if (tab_->error) {
+        msg = L"폴더를 열 수 없음\n" + util::ErrorText(tab_->error);
+        emoji = L"1F6AB";
+    } else msg = L"빈 폴더";
+    float top = HeaderH() + 56;
+    float cx = ClientW() / 2;
+    Emoji(emoji, D2D1::RectF(cx - 22, top, cx + 22, top + 44), 0.9f);
+    TextTop(msg, fBig_.Get(), D2D1::RectF(24, top + 56, ClientW() - 24, top + 120), c.text3, DWRITE_TEXT_ALIGNMENT_CENTER);
 }
 
 void FileList::OnPaint(ID2D1DeviceContext*) {
@@ -353,8 +373,8 @@ void FileList::OnPaint(ID2D1DeviceContext*) {
     if (!typeBuf_.empty() && GetTickCount64() - typeTime_ < 1200) {
         float w = MeasureText(fName_.Get(), typeBuf_) + 24;
         D2D1_RECT_F r = D2D1::RectF(ClientW() - w - 10, HeaderH() + 8, ClientW() - 10, HeaderH() + 34);
-        FillRound(r, 6, c.text, 0.85f);
-        Text(typeBuf_, fName_.Get(), D2D1::RectF(r.left + 12, r.top, r.right - 8, r.bottom), 0xFFFFFF);
+        FillRound(r, 7, c.overlay, 0.88f);
+        Text(typeBuf_, fName_.Get(), D2D1::RectF(r.left + 12, r.top, r.right - 8, r.bottom), c.overlayText);
     }
 }
 
@@ -518,6 +538,16 @@ void FileList::OnLButtonUp(int, int) {
 }
 
 // ── 이름 바꾸기 ──
+void FileList::BeginRenameName(const std::wstring& name) {
+    if (!tab_) return;
+    for (int i = 0; i < Count(); ++i)
+        if (CompareStringOrdinal(tab_->items[i].name.c_str(), -1, name.c_str(), -1, TRUE) == CSTR_EQUAL) {
+            SetFocusIndex(i, true, false, false);
+            BeginRename(i);
+            return;
+        }
+}
+
 void FileList::BeginRename(int index) {
     if (!tab_ || index < 0 || index >= Count() || tab_->items[index].isDrive) return;
     if (edit_) EndRename(false);
@@ -525,7 +555,8 @@ void FileList::BeginRename(int index) {
     D2D1_RECT_F r = ItemRect(index);
     float x = r.left + 26;
     float w = (tab_->viewMode == 1) ? std::max(240.f, ClientW() * 0.45f) : std::max(ColW() - 26, 200.f);
-    editIndex_ = index;
+    editName_ = tab_->items[index].name;
+    editPath_ = FullPath(index);
     if (!editFont_) {
         LOGFONTW lf{};
         lf.lfHeight = -PxI(12.5f);
@@ -534,7 +565,7 @@ void FileList::BeginRename(int index) {
         wcscpy_s(lf.lfFaceName, gfx::BodyFont());
         editFont_ = CreateFontIndirectW(&lf);
     }
-    edit_ = CreateWindowExW(0, L"EDIT", tab_->items[index].name.c_str(), WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
+    edit_ = CreateWindowExW(0, L"EDIT", editName_.c_str(), WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
                             PxI(x), PxI(r.top), PxI(w), PxI(RowH()), hwnd_, nullptr, GetModuleHandleW(nullptr), nullptr);
     SendMessageW(edit_, WM_SETFONT, (WPARAM)editFont_, TRUE);
     SetWindowSubclass(edit_, &FileList::EditProc, 1, (DWORD_PTR)this);
@@ -554,10 +585,10 @@ void FileList::EndRename(bool commit) {
     GetWindowTextW(e, s.data(), len + 1);
     RemoveWindowSubclass(e, &FileList::EditProc, 1);
     DestroyWindow(e);
-    int idx = editIndex_;
-    editIndex_ = -1;
-    SetFocus(hwnd_);
-    if (commit && tab_ && idx >= 0 && idx < Count() && s != tab_->items[idx].name) host_->ListRename(this, idx, s);
+    std::wstring from = editPath_, oldName = editName_;
+    editPath_.clear(); editName_.clear();
+    if (GetFocus() == nullptr || GetFocus() == e) SetFocus(hwnd_);
+    if (commit && !from.empty() && s != oldName) host_->ListRename(this, from, s);
     Invalidate();
 }
 
@@ -573,7 +604,8 @@ LRESULT CALLBACK FileList::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
         if (w == VK_RETURN || w == VK_ESCAPE || w == VK_TAB) return 0;
         break;
     case WM_KILLFOCUS:
-        if (self->edit_ == h) self->EndRename(true);
+        // 입력 상자 자신의 메시지 처리 중에 없애지 않도록 늦춰서 확정
+        if (self->edit_ == h) PostMessageW(self->hwnd_, WM_APP_ENDEDIT, 0, (LPARAM)h);
         break;
     }
     return DefSubclassProc(h, m, w, l);
@@ -581,7 +613,15 @@ LRESULT CALLBACK FileList::EditProc(HWND h, UINT m, WPARAM w, LPARAM l, UINT_PTR
 
 void FileList::ApplyIcons(uint64_t gen, std::vector<shell::IconResult>* r) {
     if (tab_ && gen == tab_->generation) {
-        for (auto& x : *r) if (x.item < tab_->items.size()) { tab_->items[x.item].icon = x.icon; tab_->items[x.item].iconExact = true; }
+        for (auto& x : *r) {
+            // 그사이 정렬이 바뀌었을 수 있어 이름으로 확인
+            size_t i = x.item;
+            if (i >= tab_->items.size() || (!tab_->items[i].isDrive && tab_->items[i].name != x.name)) {
+                i = tab_->items.size();
+                for (size_t k = 0; k < tab_->items.size(); ++k) if (tab_->items[k].name == x.name) { i = k; break; }
+            }
+            if (i < tab_->items.size()) { tab_->items[i].icon = x.icon; tab_->items[i].iconExact = true; }
+        }
         Invalidate();
     }
     delete r;
@@ -611,6 +651,20 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_ICONSREADY:
         ApplyIcons((uint64_t)wp, reinterpret_cast<std::vector<shell::IconResult>*>(lp));
         return 0;
+    case WM_APP_ENDEDIT:
+        if (edit_ && (HWND)lp == edit_ && GetFocus() != edit_) EndRename(true);
+        return 0;
+    case WM_CTLCOLOREDIT: {
+        const auto& c = C();
+        if (!editBrush_) editBrush_ = CreateSolidBrush(RGB((c.bg >> 16) & 0xFF, (c.bg >> 8) & 0xFF, c.bg & 0xFF));
+        HDC dc = (HDC)wp;
+        SetTextColor(dc, RGB((c.text >> 16) & 0xFF, (c.text >> 8) & 0xFF, c.text & 0xFF));
+        SetBkColor(dc, RGB((c.bg >> 16) & 0xFF, (c.bg >> 8) & 0xFF, c.bg & 0xFF));
+        return (LRESULT)editBrush_;
+    }
+    case WM_DESTROY:
+        RevokeDragDrop(hwnd_);
+        break;
     case WM_LBUTTONDOWN: OnLButtonDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp, false); return 0;
     case WM_LBUTTONDBLCLK: OnLButtonDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp, true); return 0;
     case WM_LBUTTONUP: OnLButtonUp(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
@@ -639,7 +693,7 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             D2D1_RECT_F r = ItemRect(tab_->focus);
             pt = {PxI(r.left + 30), PxI(r.bottom)};
             ClientToScreen(hwnd_, &pt);
-            onItem = Count() > 0;
+            onItem = SelectedCount() > 0;
         } else {
             POINT cp = pt;
             ScreenToClient(hwnd_, &cp);
@@ -653,9 +707,17 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_MOUSEWHEEL: {
         if (!tab_) return 0;
-        int notches = GET_WHEEL_DELTA_WPARAM(wp) / WHEEL_DELTA;
-        if (notches == 0) notches = GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1;
-        ScrollTo(tab_->top - notches * (tab_->viewMode == 1 ? 3 : 1));
+        // 터치패드처럼 잘게 오는 값은 모아서 처리
+        wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
+        UINT lines = 3;
+        SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        if (lines == 0 || lines > 50) lines = 3;
+        int step = tab_->viewMode == 1 ? (int)lines : 1;
+        int notches = wheelAccum_ / WHEEL_DELTA;
+        if (notches != 0) {
+            wheelAccum_ -= notches * WHEEL_DELTA;
+            ScrollTo(tab_->top - notches * step);
+        }
         return 0;
     }
     case WM_MOUSEHWHEEL: {

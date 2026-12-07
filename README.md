@@ -6,8 +6,21 @@
 - 빠르게 열릴 것 — 트레이 상주 + 미리 만든 창 다시 표시, 가상 목록, 아이콘 지연 로딩
 - 파일 손실이 없을 것 — 임시 이름으로 쓰고 확인 후 확정, 안전한 이동, 링크 안전 처리, 긴 경로, 실패 목록 보고
 - Win+E 또는 별도 단축키(Ctrl+Alt+E)로 열릴 것
-- 메뉴로 화면이 줄지 않을 것 — 메뉴 줄 없음, 탭·주소·상태 줄만
-- 디자인 — 프리텐다드(동봉), 페이퍼로지·토스페이스(설치된 경우 사용)
+- 메뉴로 화면이 줄지 않을 것 — 메뉴 줄·제목 표시줄 없음(탭이 제목 표시줄 자리), 탭·주소·상태 줄만
+- 디자인 — 제목 페이퍼로지, 본문 프리텐다드(둘 다 동봉), 아이콘 토스페이스(원본 SVG를 실행 파일에 넣어 Direct2D로 그림)
+
+## 디자인
+- 깃털x 아이콘 가족 '깃털이' — 노란 깃털 + 탭 달린 폴더 소품 (`tools/make_icons.py`, 가족 미리 보기 `res/icons/family-preview.png`)
+- 대화 상자·메뉴·진행 창·설치 화면 모두 우리 스타일로 직접 그림 (윈도 기본 대화 상자·메뉴 대신)
+- 밝은·어두운 테마: 윈도 설정을 따라가거나 앱 메뉴에서 고정
+- 파일 목록 아이콘은 종류를 정확히 알 수 있도록 윈도 시스템 아이콘을 그대로 씀
+
+## 설치 프로그램
+- `FeatherExplorerSetup-*.exe` 하나로 설치·업데이트·다시 설치·지우기 (사용자별 설치, 관리자 권한 불필요)
+- 설치할 때 고르기: 윈도 시작할 때 트레이에 띄우기 · Win+E로 열기 · 바탕 화면 바로 가기
+- 안에 MSI를 넣어 화면 없이 실행하고 진행만 받아 보여 줌 → 업그레이드·제거는 윈도 설치 관리자가 안전하게 처리
+- '앱 및 기능'의 제거 단추도 같은 화면으로 열림 (`%LOCALAPPDATA%\FeatherExplorer\Setup`에 보관)
+- 명령줄: `/quiet`(화면 없이 설치), `/uninstall [/quiet]`
 
 ## 단축키 (윈도 탐색기 방식)
 | 기능 | 단축키 |
@@ -31,13 +44,14 @@
 | 여러 열 목록 / 자세히 | Ctrl+Shift+5 / Ctrl+Shift+6 |
 | 숨김 파일 보기 | Ctrl+H |
 | 속성 | Alt+Enter |
-| 앱 메뉴 | Alt, 또는 상태 줄 왼쪽 ☰ |
+| 앱 메뉴 (보기·테마·윈도 연동·정보) | Alt, 또는 상태 줄 왼쪽 ☰ |
 
 ## 빌드
-- GitHub Actions(windows-latest)에서 MSVC로 빌드 → 파일 작업 자동 시험 → WiX로 MSI 생성
+- GitHub Actions(windows-latest)에서 MSVC로 빌드 → 파일 작업 자동 시험 → 화면 그림 → WiX로 MSI → 설치 프로그램 → 설치·지우기 시험 → 릴리스
 - 로컬: `cmake -S . -B build -G "Visual Studio 17 2022" -A x64 && cmake --build build --config Release`
 
-## 글꼴 라이선스
+## 글꼴·아이콘 라이선스
 - Pretendard: SIL Open Font License 1.1 (`fonts/Pretendard-LICENSE.txt`)
-- Paperlogy: SIL OFL — 설치되어 있으면 제목 글꼴로 사용
-- Tossface: 토스팀 저작물 — 설치되어 있으면 이모지 글꼴로 사용 (출처: 토스팀에서 제공한 토스페이스)
+- Paperlogy(페이퍼로지): SIL Open Font License 1.1 (`fonts/Paperlogy-LICENSE.txt`, freesentation.blog/paperlogy)
+- Tossface(토스페이스): 토스팀 제공 — 원본 SVG를 고치지 않고 함께 배포 (`res/tossface/LICENSE.txt`, toss.im/tossface/copyright)
+- 설치 화면용 작은 글꼴은 OFL 글꼴에서 쓰는 글자만 남겨 만듦 (`tools/subset_setup_fonts.py`)

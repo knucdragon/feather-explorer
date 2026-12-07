@@ -42,6 +42,30 @@ bool SetWinEHook(bool on) {
     return r == ERROR_SUCCESS || r == ERROR_FILE_NOT_FOUND;
 }
 
+static const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+bool IsAutoStartOn() {
+    wchar_t buf[2048] = {};
+    DWORD cb = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, APP_ID, RRF_RT_REG_SZ, nullptr, buf, &cb) != ERROR_SUCCESS) return false;
+    return util::Lower(buf).find(L"featherexplorer") != std::wstring::npos;
+}
+
+bool SetAutoStart(bool on) {
+    HKEY k;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRunKey, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    LSTATUS r;
+    if (on) {
+        std::wstring cmd = L"\"" + ExePath() + L"\" /tray";
+        r = RegSetValueExW(k, APP_ID, 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        r = RegDeleteValueW(k, APP_ID);
+        if (r == ERROR_FILE_NOT_FOUND) r = ERROR_SUCCESS;
+    }
+    RegCloseKey(k);
+    return r == ERROR_SUCCESS;
+}
+
 void OpenInWindowsExplorer(const std::wstring& path) {
     wchar_t win[MAX_PATH];
     GetWindowsDirectoryW(win, MAX_PATH);

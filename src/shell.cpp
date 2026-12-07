@@ -1,5 +1,6 @@
 #include "shell.h"
 #include "util.h"
+#include "ui.h"
 #include <map>
 #include <shobjidl.h>
 #include <commoncontrols.h>
@@ -85,7 +86,7 @@ void IconLoader::Loop() {
                 if (quit_) break;
             }
             int idx = ExactIconIndex(it.second);
-            if (idx >= 0) out->push_back({it.first, idx});
+            if (idx >= 0) out->push_back({it.first, idx, util::FileName(it.second)});
             if (GetTickCount64() - last > 80 && !out->empty()) {
                 if (!PostMessageW(job.hwnd, WM_APP_ICONSREADY, (WPARAM)job.gen, (LPARAM)out)) delete out;
                 out = new std::vector<IconResult>();
@@ -366,12 +367,14 @@ bool ClipboardFiles(std::vector<std::wstring>& paths, bool& isMove) {
 
 bool HasClipboardFiles() { return IsClipboardFormatAvailable(CF_HDROP) != 0; }
 
-void ClearClipboardIfCut() {
-    if (g_lastWasCut) { OleSetClipboard(nullptr); g_lastWasCut = false; }
-    else {
-        // 다른 프로그램에서 잘라낸 것이라도 붙여넣은 뒤에는 비움 (탐색기와 같은 동작)
-        if (OpenClipboard(nullptr)) { EmptyClipboard(); CloseClipboard(); }
-    }
+void ClearClipboardIfCut(const std::vector<std::wstring>& pasted) {
+    // 그사이 다른 내용을 복사했으면 건드리지 않음
+    std::vector<std::wstring> now;
+    bool isMove = false;
+    if (!ClipboardFiles(now, isMove) || !isMove || now.size() != pasted.size()) return;
+    for (size_t i = 0; i < now.size(); ++i) if (!util::PathEquals(now[i], pasted[i])) return;
+    if (OpenClipboard(nullptr)) { EmptyClipboard(); CloseClipboard(); }
+    g_lastWasCut = false;
 }
 
 // ── 끌기 ──
@@ -398,9 +401,15 @@ DWORD DropTarget::Effect(DWORD keys, POINTL pt, DWORD allowed) {
     POINT p{pt.x, pt.y};
     std::wstring target = cb_.targetAt ? cb_.targetAt(p) : L"";
     if (target.empty()) return DROPEFFECT_NONE;
-    // 자기 자신 위에 놓는 것 막기
+    // 자기 자신(또는 자기 하위 폴더) 위에 놓는 것 막기
+    bool allInTarget = !files_.empty();
     for (auto& f : files_) {
         if (util::PathEquals(f, target)) return DROPEFFECT_NONE;
+        if (util::IsSameOrInside(target, f)) {
+            DWORD a = GetFileAttributesW(util::LongPath(f).c_str());
+            if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) return DROPEFFECT_NONE;
+        }
+        if (!util::PathEquals(util::Parent(f), target)) allInTarget = false;
     }
     DWORD eff;
     if ((keys & MK_CONTROL) && (keys & MK_SHIFT)) eff = DROPEFFECT_LINK;
@@ -412,6 +421,8 @@ DWORD DropTarget::Effect(DWORD keys, POINTL pt, DWORD allowed) {
         eff = same ? DROPEFFECT_MOVE : DROPEFFECT_COPY;
     }
     if (!(allowed & eff)) eff = (allowed & DROPEFFECT_COPY) ? DROPEFFECT_COPY : (allowed & DROPEFFECT_MOVE) ? DROPEFFECT_MOVE : DROPEFFECT_NONE;
+    // 이미 그 폴더에 있는 항목을 그 자리에 옮기는 것은 할 일 없음
+    if (allInTarget && eff == DROPEFFECT_MOVE && !(keys & MK_RBUTTON)) eff = DROPEFFECT_NONE;
     if (cb_.hover) cb_.hover(p, true);
     return eff;
 }
@@ -476,15 +487,16 @@ HRESULT DropTarget::Drop(IDataObject* obj, DWORD keys, POINTL pt, DWORD* eff) {
     std::wstring target = cb_.targetAt ? cb_.targetAt(p) : L"";
     // 오른쪽 버튼으로 끌었으면 메뉴로 묻기
     if (e != DROPEFFECT_NONE && (lastKeys_ & MK_RBUTTON)) {
-        HMENU m = CreatePopupMenu();
-        AppendMenuW(m, MF_STRING | ((allowed & DROPEFFECT_COPY) ? 0 : MF_GRAYED), 1, L"여기에 복사(&C)");
-        AppendMenuW(m, MF_STRING | ((allowed & DROPEFFECT_MOVE) ? 0 : MF_GRAYED), 2, L"여기로 이동(&M)");
-        AppendMenuW(m, MF_STRING | ((allowed & DROPEFFECT_LINK) ? 0 : MF_GRAYED), 3, L"여기에 바로 가기 만들기(&S)");
-        AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(m, MF_STRING, 4, L"취소");
-        SetMenuDefaultItem(m, e == DROPEFFECT_MOVE ? 2 : 1, FALSE);
-        UINT c = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, hwnd_, nullptr);
-        DestroyMenu(m);
+        std::vector<ui::MenuItem> items;
+        auto add = [&](int id, const wchar_t* emoji, const wchar_t* text, bool ok) {
+            ui::MenuItem m; m.id = id; m.emoji = emoji; m.text = text; m.disabled = !ok; items.push_back(m);
+        };
+        add(1, L"1F4CB", L"여기에 복사", (allowed & DROPEFFECT_COPY) != 0);
+        add(2, L"1F69A", L"여기로 이동", (allowed & DROPEFFECT_MOVE) != 0);
+        add(3, L"1F517", L"여기에 바로 가기 만들기", (allowed & DROPEFFECT_LINK) != 0);
+        items.push_back(ui::MenuItem::Sep());
+        add(4, L"", L"취소", true);
+        UINT c = (UINT)ui::PopupMenu(hwnd_, POINT{pt.x, pt.y}, items);
         e = c == 1 ? DROPEFFECT_COPY : c == 2 ? DROPEFFECT_MOVE : c == 3 ? DROPEFFECT_LINK : DROPEFFECT_NONE;
     }
     *eff = e;

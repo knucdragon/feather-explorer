@@ -53,6 +53,53 @@ std::wstring FinalPath(const std::wstring& path) {
     return util::Lower(std::wstring(buf, n));
 }
 
+// 실제로 같은 파일·폴더인지 (정션·심볼릭 링크·하드 링크·대소문자·짧은 이름 차이까지 구분)
+bool FileIdentity(const std::wstring& path, FILE_ID_INFO& id) {
+    HANDLE h = CreateFileW(LongPath(path).c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    memset(&id, 0, sizeof(id));
+    BOOL ok = GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof(id));
+    if (!ok) {
+        BY_HANDLE_FILE_INFORMATION bi{};
+        if (GetFileInformationByHandle(h, &bi)) {
+            id.VolumeSerialNumber = bi.dwVolumeSerialNumber;
+            memcpy(id.FileId.Identifier, &bi.nFileIndexLow, 4);
+            memcpy(id.FileId.Identifier + 4, &bi.nFileIndexHigh, 4);
+            ok = TRUE;
+        }
+    }
+    CloseHandle(h);
+    if (!ok) return false;
+    // 일부 네트워크 드라이브는 번호를 0으로 돌려줌 → 비교에 쓰지 않음
+    static const FILE_ID_128 zero{};
+    return memcmp(&id.FileId, &zero, sizeof(zero)) != 0;
+}
+
+bool SameFile(const std::wstring& a, const std::wstring& b) {
+    FILE_ID_INFO x{}, y{};
+    if (!FileIdentity(a, x) || !FileIdentity(b, y)) return false;
+    return x.VolumeSerialNumber == y.VolumeSerialNumber && memcmp(&x.FileId, &y.FileId, sizeof(x.FileId)) == 0;
+}
+
+// 덮어쓰기 실패 시 읽기 전용 속성을 되돌리기 위해 기억
+struct ReadOnlyGuard {
+    std::wstring path;
+    DWORD attrs = INVALID_FILE_ATTRIBUTES;
+    void Clear(const std::wstring& p) {
+        path = p;
+        attrs = GetFileAttributesW(LongPath(p).c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY))
+            SetFileAttributesW(LongPath(p).c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+        else attrs = INVALID_FILE_ATTRIBUTES;
+    }
+    void Restore() {
+        if (attrs != INVALID_FILE_ATTRIBUTES && GetFileAttributesW(LongPath(path).c_str()) != INVALID_FILE_ATTRIBUTES)
+            SetFileAttributesW(LongPath(path).c_str(), attrs);
+        attrs = INVALID_FILE_ATTRIBUTES;
+    }
+};
+
 struct Child { std::wstring name; DWORD attrs; };
 
 bool ListChildren(const std::wstring& dir, std::vector<Child>& out, DWORD& err) {
@@ -187,7 +234,7 @@ private:
         if (!ta.exists) return Res::Proceed;
 
         // 원본과 대상이 같은 항목 → 복사는 "이름 (2)" 사본, 이동은 할 일 없음
-        if (util::PathEquals(src, target)) {
+        if (util::PathEquals(src, target) || SameFile(src, target)) {
             if (req_.kind == Kind::Move) return Res::Skip;
             target = Join(util::Parent(target), util::UniqueName(util::Parent(target), util::FileName(target), sa.isDir()));
             return Res::Proceed;
@@ -249,6 +296,7 @@ private:
     // true = 대상에 확정됨
     bool CopyFileSafe(const std::wstring& src, const std::wstring& target, bool replace) {
         std::wstring dir = util::Parent(target);
+        int nameClashes = 0;
         for (;;) {
             if (CheckStop()) return false;
             std::wstring tmp = Join(dir, TempName());
@@ -262,10 +310,12 @@ private:
             p.pvCallbackContext = this;
             HRESULT hr = CopyFile2(LongPath(src).c_str(), LongPath(tmp).c_str(), &p);
             if (FAILED(hr)) {
-                RemoveTemp(tmp);
-                prog_.bytesDone = fileBase_;
-                if (abort_) return false;
                 DWORD err = HRESULT_FACILITY(hr) == FACILITY_WIN32 ? HRESULT_CODE(hr) : (DWORD)hr;
+                prog_.bytesDone = fileBase_;
+                // 임시 이름이 우연히 겹침(다른 작업의 임시 파일) → 그 파일은 건드리지 않고 다른 이름으로
+                if ((err == ERROR_FILE_EXISTS || err == ERROR_ALREADY_EXISTS) && !abort_ && ++nameClashes < 50) continue;
+                RemoveTemp(tmp);
+                if (abort_) return false;
                 if (err == ERROR_REQUEST_ABORTED && CheckStop()) return false;
                 if (HandleError(src, err, L"복사하지 못했습니다")) continue;
                 return false;
@@ -280,9 +330,11 @@ private:
             }
             // 확정
             DWORD flags = MOVEFILE_WRITE_THROUGH;
-            if (replace) { ClearReadOnly(target); flags |= MOVEFILE_REPLACE_EXISTING; }
+            ReadOnlyGuard ro;
+            if (replace) { ro.Clear(target); flags |= MOVEFILE_REPLACE_EXISTING; }
             if (!MoveFileExW(LongPath(tmp).c_str(), LongPath(target).c_str(), flags)) {
                 DWORD err = GetLastError();
+                ro.Restore();
                 RemoveTemp(tmp);
                 prog_.bytesDone = fileBase_;
                 if (HandleError(target, err, L"복사본을 확정하지 못했습니다")) continue;
@@ -296,14 +348,23 @@ private:
     }
 
     // ── 폴더 만들기 (원본 속성 반영) ──
+    // 원본이 링크 폴더(정션·심볼릭 링크)면 템플릿을 쓰지 않음 — 템플릿 방식은 링크 자체를 복제해
+    // 대상이 원본과 같은 곳을 가리키게 되고, 이어지는 내용 복사가 원본 폴더 안에 사본을 만들 수 있음
     bool EnsureDir(const std::wstring& src, const std::wstring& target, bool existsOk) {
+        bool useTemplate = !GetAttr(src).isReparse();
         for (;;) {
             if (existsOk && GetAttr(target).isDir()) return true;
-            if (CreateDirectoryExW(LongPath(src).c_str(), LongPath(target).c_str(), nullptr)) return true;
+            if (useTemplate && CreateDirectoryExW(LongPath(src).c_str(), LongPath(target).c_str(), nullptr)) return true;
             DWORD err = GetLastError();
-            if (err == ERROR_ALREADY_EXISTS && GetAttr(target).isDir()) return true;
-            // 템플릿 없이 다시 시도 (링크 폴더 등)
-            if (CreateDirectoryW(LongPath(target).c_str(), nullptr)) return true;
+            if (useTemplate && err == ERROR_ALREADY_EXISTS && GetAttr(target).isDir() && existsOk) return true;
+            if (CreateDirectoryW(LongPath(target).c_str(), nullptr)) {
+                if (!useTemplate) {
+                    // 숨김·읽기 전용 등 일반 속성만 옮김 (링크 속성 제외)
+                    DWORD a = GetAttr(src).attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_ARCHIVE);
+                    if (a) SetFileAttributesW(LongPath(target).c_str(), a);
+                }
+                return true;
+            }
             err = GetLastError();
             if (HandleError(target, err, L"폴더를 만들지 못했습니다")) continue;
             return false;
@@ -414,7 +475,8 @@ private:
             for (;;) {
                 if (CheckStop()) return false;
                 DWORD flags = 0;
-                if (replace) { ClearReadOnly(target); flags |= MOVEFILE_REPLACE_EXISTING; }
+                ReadOnlyGuard ro;
+                if (replace) { ro.Clear(target); flags |= MOVEFILE_REPLACE_EXISTING; }
                 if (MoveFileExW(LongPath(src).c_str(), LongPath(target).c_str(), flags)) {
                     if (!sa.isDir()) { prog_.filesDone++; prog_.bytesDone += sa.size; }
                     else prog_.filesDone++;
@@ -423,6 +485,9 @@ private:
                     return true;
                 }
                 DWORD err = GetLastError();
+                ro.Restore();
+                // 경로상 같은 드라이브로 보여도 정션 등으로 실제 드라이브가 다름 → 복사 후 삭제 방식으로
+                if (err == ERROR_NOT_SAME_DEVICE) break;
                 if (HandleError(src, err, L"옮기지 못했습니다")) continue;
                 return false;
             }
@@ -657,7 +722,9 @@ std::wstring Precheck(const Request& req) {
         for (auto& s : req.sources) {
             DWORD sa = GetFileAttributesW(LongPath(s).c_str());
             if (sa == INVALID_FILE_ATTRIBUTES) return L"원본을 찾을 수 없습니다:\n" + s;
-            if ((sa & FILE_ATTRIBUTE_DIRECTORY) && util::IsSameOrInside(req.destDir, s))
+            // 정션·심볼릭 링크를 거친 경우까지 실제 경로로 한 번 더 확인
+            if ((sa & FILE_ATTRIBUTE_DIRECTORY) &&
+                (util::IsSameOrInside(req.destDir, s) || util::IsSameOrInside(FinalPath(req.destDir), FinalPath(s))))
                 return L"폴더를 자기 자신이나 그 하위 폴더 안으로 " +
                        std::wstring(req.kind == Kind::Copy ? L"복사" : L"이동") + L"할 수 없습니다:\n" + s;
         }

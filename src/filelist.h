@@ -22,6 +22,8 @@ struct TabState {
     std::wstring restoreFocus;               // 다시 읽은 뒤 포커스 둘 이름
     std::set<std::wstring> restoreSelect;    // 다시 읽은 뒤 선택할 이름(소문자)
     bool restoreKeepView = false;
+    bool restoreFromCurrent = false;         // 다시 읽기가 끝날 때의 선택·포커스를 이어감
+    bool reloadAgain = false;                // 읽는 동안 또 바뀜 → 끝나면 한 번 더 읽음
     float colWidthHint = 0;                  // 여러 열 목록의 열 너비
 };
 
@@ -36,7 +38,8 @@ public:
     virtual bool ListKey(FileList*, UINT vk, bool ctrl, bool shift, bool alt) = 0;
     virtual void ListSelectionChanged(FileList*) = 0;
     virtual void ListContextMenu(FileList*, POINT screenPt, bool onItem, bool extended) = 0;
-    virtual void ListRename(FileList*, int index, const std::wstring& newName) = 0;
+    // 이름 바꾸기 확정: 편집을 시작할 때의 전체 경로 기준 (그사이 목록이 바뀌어도 엉뚱한 파일을 바꾸지 않도록)
+    virtual void ListRename(FileList*, const std::wstring& fromPath, const std::wstring& newName) = 0;
     virtual void ListDrop(FileList*, const std::vector<std::wstring>& files, const std::wstring& targetDir, DWORD effect) = 0;
     virtual bool ListIsActive(FileList*) = 0;
 };
@@ -56,9 +59,11 @@ public:
     void InvertSelection();
     int SelectedCount() const;
     uint64_t SelectedBytes() const;
-    std::vector<int> SelectedIndexes() const;  // 없으면 포커스 항목
+    std::vector<int> SelectedIndexes() const;  // 실제로 선택한 항목만 (지우기·복사 등)
+    std::vector<int> TargetIndexes() const;    // 선택이 없으면 포커스 항목 (열기 등)
     std::wstring FullPath(int index) const;
     void BeginRename(int index);
+    void BeginRenameName(const std::wstring& name);
     bool Renaming() const { return edit_ != nullptr; }
     void Relayout();
     void OnItemsChanged();     // 새 목록 반영
@@ -70,6 +75,7 @@ protected:
     void OnPaint(ID2D1DeviceContext* dc) override;
     LRESULT OnMessage(UINT msg, WPARAM wp, LPARAM lp) override;
     void OnDeviceLost() override { iconBmps_.clear(); }
+    void OnThemeChanged() override;
 
 private:
     // 배치
@@ -119,8 +125,10 @@ private:
     ULONGLONG typeTime_ = 0;
     // 편집
     HWND edit_ = nullptr;
-    int editIndex_ = -1;
+    std::wstring editPath_, editName_;
     HFONT editFont_ = nullptr;
+    HBRUSH editBrush_ = nullptr;
+    int wheelAccum_ = 0;
     // 클릭 후 선택 정리
     int pendingSingle_ = -1;
     // 자세히 보기 열 너비

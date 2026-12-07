@@ -14,11 +14,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 버전 정하기
+        id: ver
+        shell: pwsh
+        run: |
+          $v = "0.2.$($env:GITHUB_RUN_NUMBER)"
+          "version=$v" >> $env:GITHUB_OUTPUT
+
       - name: 빌드 (MSVC, Release)
         shell: pwsh
         run: |
-          cmake -S . -B build -A x64
-          cmake --build build --config Release --parallel
+          cmake -S . -B build -A x64 -DFE_VERSION=${{ steps.ver.outputs.version }}
+          cmake --build build --config Release --parallel --target FeatherExplorer test_fileops
 
       - name: 파일 작업 자동 시험
         shell: pwsh
@@ -27,12 +34,15 @@ jobs:
           ./build/Release/test_fileops.exe
           if ($LASTEXITCODE -ne 0) { throw "파일 작업 시험 실패" }
 
-      - name: 버전 정하기
-        id: ver
+      - name: 화면 그림 (프로그램)
         shell: pwsh
+        continue-on-error: true
         run: |
-          $v = "0.1.$($env:GITHUB_RUN_NUMBER)"
-          "version=$v" >> $env:GITHUB_OUTPUT
+          New-Item -ItemType Directory -Force build/Release/fonts | Out-Null
+          Copy-Item fonts/* build/Release/fonts/
+          $p = Start-Process build/Release/FeatherExplorer.exe -ArgumentList "/shot", "$PWD/shots" -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw "화면 그림 시간 초과" }
+          Get-ChildItem shots
 
       - name: MSI 만들기 (WiX)
         shell: pwsh
@@ -41,16 +51,61 @@ jobs:
           wix build installer/FeatherExplorer.wxs -arch x64 `
             -d Version=${{ steps.ver.outputs.version }} -d SrcDir=$PWD -d BinDir=$PWD/build/Release `
             -o dist/FeatherExplorer-${{ steps.ver.outputs.version }}.msi
+
+      - name: 설치 프로그램 만들기
+        shell: pwsh
+        run: |
+          python -m pip install --quiet fonttools
+          python tools/subset_setup_fonts.py build/setup-fonts
+          cmake -S . -B build -A x64 -DFE_VERSION=${{ steps.ver.outputs.version }} `
+            -DFE_SETUP_MSI="$PWD/dist/FeatherExplorer-${{ steps.ver.outputs.version }}.msi" -DFE_SETUP_FONTS="$PWD/build/setup-fonts"
+          cmake --build build --config Release --target FeatherExplorerSetup
+          Copy-Item build/Release/FeatherExplorerSetup.exe dist/FeatherExplorerSetup-${{ steps.ver.outputs.version }}.exe
+
+      - name: 화면 그림 (설치 프로그램)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process build/Release/FeatherExplorerSetup.exe -ArgumentList "/shot", "$PWD/shots" -PassThru
+          if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "화면 그림 시간 초과" }
+          Get-ChildItem shots
+
+      - name: 설치·지우기 시험 (화면 없이)
+        shell: pwsh
+        run: |
+          $setup = "dist/FeatherExplorerSetup-${{ steps.ver.outputs.version }}.exe"
+          $p = Start-Process $setup -ArgumentList "/quiet" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { Get-Content "$env:TEMP/FeatherExplorerSetup.log" -Tail 60; throw "설치 실패 ($($p.ExitCode))" }
+          $exe = "$env:LOCALAPPDATA/Programs/FeatherExplorer/FeatherExplorer.exe"
+          if (-not (Test-Path $exe)) { throw "설치 후 실행 파일이 없음" }
+          if (-not (Test-Path "$env:LOCALAPPDATA/Programs/FeatherExplorer/fonts/Paperlogy-6SemiBold.ttf")) { throw "글꼴이 설치되지 않음" }
+          $arp = Get-ItemProperty "HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/FeatherExplorer"
+          if ($arp.DisplayVersion -ne "${{ steps.ver.outputs.version }}") { throw "앱 및 기능 등록이 맞지 않음" }
+          Write-Host "설치 확인: $exe, 제거 명령: $($arp.QuietUninstallString)"
+          Start-Sleep -Seconds 2
+          $cache = "$env:LOCALAPPDATA/FeatherExplorer/Setup/FeatherExplorerSetup.exe"
+          $u = Start-Process $cache -ArgumentList "/uninstall", "/quiet" -PassThru -Wait
+          if ($u.ExitCode -ne 0) { Get-Content "$env:TEMP/FeatherExplorerUninstall.log" -Tail 60; throw "지우기 실패 ($($u.ExitCode))" }
+          Start-Sleep -Seconds 5
+          if (Test-Path $exe) { throw "지운 뒤에도 실행 파일이 남음" }
+          if (Test-Path "HKCU:/Software/Microsoft/Windows/CurrentVersion/Uninstall/FeatherExplorer") { throw "앱 및 기능 항목이 남음" }
+          Write-Host "설치·지우기 시험 통과"
+
+      - name: 묶기
+        shell: pwsh
+        run: |
           New-Item -ItemType Directory -Force dist/portable/fonts | Out-Null
           Copy-Item build/Release/FeatherExplorer.exe dist/portable/
           Copy-Item fonts/* dist/portable/fonts/
           Compress-Archive -Path dist/portable/* -DestinationPath dist/FeatherExplorer-${{ steps.ver.outputs.version }}-portable.zip
+          if (Test-Path shots) { Compress-Archive -Path shots/* -DestinationPath dist/screenshots-${{ steps.ver.outputs.version }}.zip }
 
       - name: 결과물 올리기
         uses: actions/upload-artifact@v4
         with:
           name: FeatherExplorer-${{ steps.ver.outputs.version }}
           path: |
+            dist/*.exe
             dist/*.msi
             dist/*.zip
 
@@ -60,4 +115,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $v = "${{ steps.ver.outputs.version }}"
-          gh release create "v$v" dist/*.msi dist/*.zip --title "깃털 탐색기 $v" --notes "자동 빌드 · 파일 작업 시험 통과" --prerelease
+          $files = @(Get-ChildItem dist -File | Where-Object { $_.Extension -in ".exe", ".msi", ".zip" } | ForEach-Object { $_.FullName })
+          gh release create "v$v" $files --title "깃털 탐색기 $v" --notes "자동 빌드 · 파일 작업 시험·설치/지우기 시험 통과" --prerelease

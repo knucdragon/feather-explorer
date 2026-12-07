@@ -15,13 +15,14 @@ int ExactIconIndex(const std::wstring& fullPath);              // 실제 파일 
 bool NeedsExactIcon(const std::wstring& name, bool isDir, bool isDrive);
 HICON IconFromIndex(int index, bool large);
 
-struct IconResult { size_t item; int icon; };
+struct IconResult { size_t item; int icon; std::wstring name; };
 // 실제 아이콘을 뒤에서 받아 오는 작업자
 class IconLoader {
 public:
     IconLoader();
     ~IconLoader();
     // 요청: hwnd에 WM_APP_ICONSREADY(wParam=generation, lParam=std::vector<IconResult>*) 로 결과 전달
+    // items: (목록 번호, 전체 경로)
     void Request(HWND hwnd, uint64_t generation, std::vector<std::pair<size_t, std::wstring>> items);
     void Cancel();
 private:
@@ -32,7 +33,6 @@ private:
     std::condition_variable cv_;
     std::deque<Job> q_;
     bool quit_ = false;
-    std::atomic<uint64_t> cancelGen_{0};
 };
 
 // ── 실행 ──
@@ -56,7 +56,8 @@ bool SetClipboardFiles(HWND owner, const std::vector<std::wstring>& paths, bool 
 // 클립보드의 파일 목록. isMove = 잘라내기였는지
 bool ClipboardFiles(std::vector<std::wstring>& paths, bool& isMove);
 bool HasClipboardFiles();
-void ClearClipboardIfCut();
+// 잘라내기 → 붙여넣기가 끝난 뒤 클립보드 비우기 (클립보드에 아직 같은 파일이 있을 때만)
+void ClearClipboardIfCut(const std::vector<std::wstring>& pasted);
 bool InvokeFolderVerb(HWND owner, const std::wstring& folder, const char* verb); // 예: "paste"
 
 std::vector<std::wstring> FilesFromDataObject(IDataObject* obj);
