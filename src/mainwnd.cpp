@@ -258,7 +258,7 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
     } else if (!toastText_.empty() && GetTickCount64() - toastAt_ < toastMs_) {
         // 방금 끝난 일 알림 (몇 초 뒤 사라짐) — 되돌릴 수 있으면 눌러서 바로 되돌림
         float tw = MeasureText(fStatusB_.Get(), toastText_) + 30;
-        float x0 = std::max(W * 0.45f, W - 12 - tw);
+        float x0 = std::max(std::max(leftX + 120, W * 0.3f), W - 12 - tw);   // 알림은 잠깐이므로 왼쪽 글보다 먼저 자리를 줌
         toastRect_ = D2D1::RectF(x0 - 8, top + 4, W - 6, H - 4);
         FillRound(toastRect_, 7, toastUndo_ && hoverToast_ ? c.select : c.accentSoft);
         Emoji(toastEmoji_, D2D1::RectF(x0, top + 6.5f, x0 + 15, top + 21.5f));
@@ -723,7 +723,7 @@ void MainWindow::Toast(const wchar_t* emoji, const std::wstring& text, bool undo
 void MainWindow::ShowNewFeatureTip() {
     if (Cfg().tipVersion >= 2 || shotMode_) return;
     Cfg().tipVersion = 2;
-    Toast(L"2728", L"새 기능 · Space 미리보기 · Shift 퀵메뉴 · Ctrl+Z 되돌리기 · 왼쪽 아래 단추로도 됨", false, 12000);
+    Toast(L"2728", L"새 기능 · Space 미리보기 · Shift 퀵메뉴 · Ctrl+Z 되돌리기", false, 12000);
     Cfg().Save();
 }
 
