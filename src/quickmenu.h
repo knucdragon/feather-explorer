@@ -1,7 +1,7 @@
 // 퀵메뉴 (미리보기 중 Shift, 또는 ⚡ 단추·오른쪽 클릭)
 //  - PDF: 설치된 깃털 PDF에 맡김 (합치기·그림으로·용량 줄이기·그림으로 PDF 만들기) — 탐색기에 PDF 엔진을 넣지 않아 가벼움
 //  - 그림: 크기 줄이기·형식 바꾸기·돌리기 — 원본은 그대로 두고 새 파일로 저장
-//  - ZIP: 여기에·새 폴더에 풀기 (윈도 압축 폴더 기능)
+//  - 압축: 깃털집이 있으면 깃털집에 맡김(알아서 풀기·ZIP으로 바꾸기·백신 검사·압축), 없으면 ZIP만 윈도 압축 폴더 기능으로 풂
 #pragma once
 #include "common.h"
 #include "fileops.h"
@@ -11,6 +11,11 @@ namespace qm {
 bool IsImage(const std::wstring& path);   // 그림 작업을 할 수 있는 형식
 bool IsPdf(const std::wstring& path);
 bool IsZip(const std::wstring& path);
+bool IsArchive(const std::wstring& path);  // 깃털집으로 열 수 있는 압축 파일 (ZIP·7Z·RAR·EGG·ALZ 등)
+
+std::wstring FeatherZipExe();             // 깃털집이 없으면 빈 문자열
+// verb: smart here folder tozip scan zip each hash — 깃털집에 파일을 한 번에 넘김
+bool RunFeatherZip(HWND owner, const std::wstring& verb, const std::vector<std::wstring>& files);
 
 std::wstring FeatherPdfExe();             // 설치되어 있지 않으면 빈 문자열
 // verb: L"merge" L"toimage" L"compress" L"topdf", 빈 문자열이면 그냥 열기

@@ -26,6 +26,47 @@ bool IsImage(const std::wstring& p) {
 }
 bool IsPdf(const std::wstring& p) { return Ext(p) == L"pdf"; }
 bool IsZip(const std::wstring& p) { return In(Ext(p), {L"zip", L"jar", L"whl"}); }
+bool IsArchive(const std::wstring& p) {
+    return IsZip(p) || In(Ext(p), {L"7z", L"rar", L"egg", L"alz", L"fz", L"tar", L"gz", L"tgz", L"bz2", L"tbz", L"xz", L"txz", L"zst", L"tzst", L"lzh",
+                                   L"lha", L"cab", L"iso", L"arj", L"001"});
+}
+
+std::wstring FeatherZipExe() {
+    // 1) 깃털집 설치 프로그램이 적어 둔 설치 폴더  2) 기본 설치 위치
+    wchar_t buf[MAX_PATH * 2] = {};
+    DWORD cb = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\FeatherZip", L"InstallDir", RRF_RT_REG_SZ, nullptr, buf, &cb) == ERROR_SUCCESS && buf[0]) {
+        std::wstring p = util::Join(buf, L"FeatherZip.exe");
+        if (Exists(p)) return p;
+    }
+    PWSTR base = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_UserProgramFiles, 0, nullptr, &base)) && base) {
+        std::wstring p = util::Join(util::Join(base, L"FeatherZip"), L"FeatherZip.exe");
+        CoTaskMemFree(base);
+        if (Exists(p)) return p;
+    }
+    return L"";
+}
+
+bool RunFeatherZip(HWND owner, const std::wstring& verb, const std::vector<std::wstring>& files) {
+    std::wstring exe = FeatherZipExe();
+    if (exe.empty() || files.empty()) return false;
+    std::wstring args = L"/do " + verb;
+    for (auto& f : files) {
+        if (args.size() + f.size() > 30000) break;  // 명령줄 길이 한도
+        args += L" \"" + f + L"\"";
+    }
+    SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.fMask = SEE_MASK_ASYNCOK | SEE_MASK_NOASYNC;
+    sei.hwnd = owner;
+    sei.lpFile = exe.c_str();
+    sei.lpParameters = args.c_str();
+    std::wstring dir = util::Parent(files[0]);
+    sei.lpDirectory = dir.c_str();
+    sei.nShow = SW_SHOWNORMAL;
+    AllowSetForegroundWindow(ASFW_ANY);
+    return ShellExecuteExW(&sei) != FALSE;
+}
 
 std::wstring FeatherPdfExe() {
     // 1) 깃털 PDF가 등록한 문서 종류의 실행 파일  2) 기본 설치 위치

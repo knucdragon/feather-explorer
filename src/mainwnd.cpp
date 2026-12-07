@@ -489,7 +489,10 @@ void MainWindow::ListContextMenu(FileList* l, POINT pt, bool onItem, bool extend
         for (int i : idx) if (t->items[i].isDrive && !t->items[i].place) anyDrive = true;
         std::wstring fav = singleFolder ? (Cfg().IsFavorite(first) ? L"⭐ 즐겨찾기에서 빼기" : L"⭐ 즐겨찾기에 추가") : L"";
         bool quick = false;
-        if (!inPC) for (auto& f : paths) if (qm::IsImage(f) || qm::IsPdf(f) || qm::IsZip(f)) { quick = true; break; }
+        if (!inPC) {
+            bool zipApp = !qm::FeatherZipExe().empty();  // 깃털집이 있으면 어떤 파일이든 압축 작업이 있음
+            for (auto& f : paths) if (zipApp || qm::IsImage(f) || qm::IsPdf(f) || qm::IsZip(f)) { quick = true; break; }
+        }
         shell::Ctx r = shell::ItemMenu(l->hwnd(), paths, pt, extended, singleFolder, fav, quick);
         // 내 PC에서는 드라이브·자주 쓰는 폴더 자체를 지우거나 옮기지 않음 ('삭제'는 즐겨찾기에서 빼기로)
         if (inPC) {
@@ -1173,11 +1176,12 @@ void MainWindow::ListShiftTap(FileList* l) {
 }
 
 std::vector<ui::MenuItem> MainWindow::QuickMenuItems(const std::vector<std::wstring>& paths) {
+    const bool hasZipApp = !qm::FeatherZipExe().empty();
     std::vector<std::wstring> pdfs, imgs, zips;
     for (auto& f : paths) {
         if (qm::IsPdf(f)) pdfs.push_back(f);
         else if (qm::IsImage(f)) imgs.push_back(f);
-        else if (qm::IsZip(f)) zips.push_back(f);
+        else if (hasZipApp ? qm::IsArchive(f) : qm::IsZip(f)) zips.push_back(f);
     }
     bool hasPdfApp = !qm::FeatherPdfExe().empty();
     const wchar_t* needApp = hasPdfApp ? L"" : L"깃털 PDF 필요";
@@ -1207,7 +1211,21 @@ std::vector<ui::MenuItem> MainWindow::QuickMenuItems(const std::vector<std::wstr
         add(25, L"1F504", L"왼쪽으로 돌리기");
         add(26, L"1F504", L"오른쪽으로 돌리기");
     }
-    if (!zips.empty()) {
+    if (hasZipApp) {
+        // 깃털집이 있으면 압축 작업은 깃털집에 맡김 (EGG·ALZ·7Z·RAR까지, 코어 여러 개로 빠르게)
+        v.push_back(ui::MenuItem::Sep());
+        v.push_back(ui::MenuItem::Head(L"압축 · 깃털집"));
+        if (!zips.empty()) {
+            bool nonZip = false;
+            for (auto& z : zips) if (!qm::IsZip(z)) nonZip = true;
+            add(50, L"2728", L"알아서 풀기");
+            add(51, L"1F4E6", L"여기에 풀기");
+            add(52, L"1F4C2", zips.size() == 1 ? L"'" + util::StripExtension(util::FileName(zips[0])) + L"' 폴더에 풀기" : std::wstring(L"파일마다 새 폴더에 풀기"));
+            if (nonZip) add(53, L"1F504", L"ZIP으로 바꾸기 (누구나 열림)");
+            add(54, L"1F50D", L"백신 검사 (윈도 보안)");
+        }
+        add(55, L"1F5DC", paths.size() == 1 ? std::wstring(L"ZIP으로 압축") : L"고른 " + std::to_wstring(paths.size()) + L"개를 ZIP 하나로 압축");
+    } else if (!zips.empty()) {
         v.push_back(ui::MenuItem::Sep());
         v.push_back(ui::MenuItem::Head(L"압축"));
         add(30, L"1F4E6", L"여기에 풀기");
@@ -1224,11 +1242,12 @@ void MainWindow::ShowQuickMenu(POINT pt, std::vector<std::wstring> paths, bool a
         for (int i : Active().List().TargetIndexes()) paths.push_back(Active().List().FullPath(i));
     }
     if (paths.empty()) { Toast(L"26A1", L"파일을 먼저 고르면 PDF·그림·압축 작업이 나옴"); return; }
+    const bool hasZipApp = !qm::FeatherZipExe().empty();
     std::vector<std::wstring> pdfs, imgs, zips;
     for (auto& f : paths) {
         if (qm::IsPdf(f)) pdfs.push_back(f);
         else if (qm::IsImage(f)) imgs.push_back(f);
-        else if (qm::IsZip(f)) zips.push_back(f);
+        else if (hasZipApp ? qm::IsArchive(f) : qm::IsZip(f)) zips.push_back(f);
     }
     std::vector<ui::MenuItem> v = QuickMenuItems(paths);
     int cmd = ui::PopupMenu(hwnd_, pt, v, above);
@@ -1254,6 +1273,12 @@ void MainWindow::ShowQuickMenu(POINT pt, std::vector<std::wstring> paths, bool a
     case 26: qm::StartImageOp(hwnd_, qm::ImgOp::RotateRight, imgs); break;
     case 30: qm::StartUnzip(hwnd_, zips, false); break;
     case 31: qm::StartUnzip(hwnd_, zips, true); break;
+    case 50: qm::RunFeatherZip(hwnd_, L"smart", zips); break;
+    case 51: qm::RunFeatherZip(hwnd_, L"here", zips); break;
+    case 52: qm::RunFeatherZip(hwnd_, L"folder", zips); break;
+    case 53: qm::RunFeatherZip(hwnd_, L"tozip", zips); break;
+    case 54: qm::RunFeatherZip(hwnd_, L"scan", zips); break;
+    case 55: qm::RunFeatherZip(hwnd_, L"zip", paths); break;
     case 40: {
         std::wstring s;
         for (size_t i = 0; i < paths.size(); ++i) { if (i) s += L"\r\n"; s += paths[i]; }
