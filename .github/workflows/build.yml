@@ -24,8 +24,11 @@ jobs:
       - name: 빌드 (MSVC, Release)
         shell: pwsh
         run: |
-          cmake -S . -B build -A x64 -DFE_VERSION=${{ steps.ver.outputs.version }}
+          # PowerShell은 -D...=0.2.N 처럼 점이 든 인수를 쪼개므로 통째로 따옴표
+          cmake -S . -B build -A x64 "-DFE_VERSION=${{ steps.ver.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw "구성 실패" }
           cmake --build build --config Release --parallel --target FeatherExplorer test_fileops
+          if ($LASTEXITCODE -ne 0) { throw "빌드 실패" }
 
       - name: 파일 작업 자동 시험
         shell: pwsh
@@ -49,17 +52,20 @@ jobs:
         run: |
           dotnet tool install --global wix --version 5.0.2
           wix build installer/FeatherExplorer.wxs -arch x64 `
-            -d Version=${{ steps.ver.outputs.version }} -d SrcDir=$PWD -d BinDir=$PWD/build/Release `
-            -o dist/FeatherExplorer-${{ steps.ver.outputs.version }}.msi
+            -d "Version=${{ steps.ver.outputs.version }}" -d "SrcDir=$PWD" -d "BinDir=$PWD/build/Release" `
+            -o "dist/FeatherExplorer-${{ steps.ver.outputs.version }}.msi"
+          if ($LASTEXITCODE -ne 0) { throw "MSI 만들기 실패" }
 
       - name: 설치 프로그램 만들기
         shell: pwsh
         run: |
           python -m pip install --quiet fonttools
           python tools/subset_setup_fonts.py build/setup-fonts
-          cmake -S . -B build -A x64 -DFE_VERSION=${{ steps.ver.outputs.version }} `
-            -DFE_SETUP_MSI="$PWD/dist/FeatherExplorer-${{ steps.ver.outputs.version }}.msi" -DFE_SETUP_FONTS="$PWD/build/setup-fonts"
+          cmake -S . -B build -A x64 "-DFE_VERSION=${{ steps.ver.outputs.version }}" `
+            "-DFE_SETUP_MSI=$PWD/dist/FeatherExplorer-${{ steps.ver.outputs.version }}.msi" "-DFE_SETUP_FONTS=$PWD/build/setup-fonts"
+          if ($LASTEXITCODE -ne 0) { throw "구성 실패" }
           cmake --build build --config Release --target FeatherExplorerSetup
+          if ($LASTEXITCODE -ne 0) { throw "설치 프로그램 빌드 실패" }
           Copy-Item build/Release/FeatherExplorerSetup.exe dist/FeatherExplorerSetup-${{ steps.ver.outputs.version }}.exe
 
       - name: 화면 그림 (설치 프로그램)
