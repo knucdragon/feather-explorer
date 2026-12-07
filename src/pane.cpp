@@ -298,6 +298,7 @@ void AddressBar::OnPaint(ID2D1DeviceContext*) {
         }
     }
     startX_ = 6 + nb * 30.f + 6;
+    BuildCrumbs();   // 경로가 바뀔 때만 다시 만듦
     D2D1_RECT_F sb = SearchBox();
     bool searchBox = sb.right > sb.left;
     bool editInSearch = edit_ && filterMode_ && searchBox;
@@ -324,7 +325,7 @@ void AddressBar::OnPaint(ID2D1DeviceContext*) {
                 if (hoverSearchX_) FillRound(D2D1::RectF(cx - 9, cy - 9, cx + 9, cy + 9), 5, c.hoverStrong);
                 Cross(cx, cy, 7, c.text2, 1.4f);
             } else {
-                std::wstring ph = (!t || IsDrivesPath(t->path)) ? L"폴더를 열면 검색할 수 있음" : DisplayName(t->path) + L" 검색";
+                std::wstring ph = (!t || IsDrivesPath(t->path) || crumbs_.empty()) ? L"폴더를 열면 검색할 수 있음" : crumbs_.back().label + L" 검색";
                 Text(ph, f_.Get(), D2D1::RectF(sb.left + 28, sb.top, sb.right - 8, sb.bottom), c.text3);
             }
         }
@@ -333,7 +334,6 @@ void AddressBar::OnPaint(ID2D1DeviceContext*) {
         if (filterMode_) Emoji(L"1F50D", D2D1::RectF(box.left + 8, H / 2 - 8, box.left + 24, H / 2 + 8));
         return;
     }
-    BuildCrumbs();
     // 거르는 중이면 오른쪽 끝에 표시 (누르면 고치기, ✕ 누르면 그만)
     D2D1_RECT_F chip = FilterChip();
     float right = box.right;
