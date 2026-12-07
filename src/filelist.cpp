@@ -398,7 +398,7 @@ void FileList::PaintEmptyState() {
     } else if (!tab_->filter.empty()) {
         msg = L"'" + tab_->filter + L"'와(과) 맞는 항목 없음\nEsc를 누르면 거르기를 그만둠";
         emoji = L"1F50D";
-    } else msg = L"빈 폴더";
+    } else msg = L"빈 폴더\n파일을 끌어다 놓거나 Ctrl+V로 붙여넣기 · Ctrl+Shift+N으로 새 폴더";
     float top = HeaderH() + 56;
     float cx = ClientW() / 2;
     Emoji(emoji, D2D1::RectF(cx - 22, top, cx + 22, top + 44), 0.9f);
@@ -796,12 +796,14 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEMOVE: OnMouseMove(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp); return 0;
     case WM_MOUSELEAVE: if (hover_ != -1) { hover_ = -1; Invalidate(); } return 0;
     case WM_MBUTTONDOWN: {
+        shiftTap_ = false;
         SetFocus(hwnd_);
         int i = HitTest(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
         if (i >= 0) host_->ListOpenNewTab(this, i);
         return 0;
     }
     case WM_RBUTTONDOWN: {
+        shiftTap_ = false;
         SetFocus(hwnd_);
         host_->ListActivated(this);
         int i = HitTest(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
@@ -832,6 +834,7 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         host_->ListKey(this, GET_XBUTTON_WPARAM(wp) == XBUTTON1 ? VK_BROWSER_BACK : VK_BROWSER_FORWARD, false, false, false);
         return TRUE;
     case WM_MOUSEWHEEL: {
+        shiftTap_ = false;
         if (!tab_) return 0;
         // 터치패드처럼 잘게 오는 값은 모아서 처리
         wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);

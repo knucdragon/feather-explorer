@@ -98,6 +98,7 @@ bool MainWindow::Create(bool startHidden) {
     if (!startHidden) {
         ShowWindow(hwnd_, s.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
         SetFocus(Active().List().hwnd());
+        ShowNewFeatureTip();
     }
     return true;
 }
@@ -150,6 +151,7 @@ void MainWindow::LayoutChildren() {
         a.Show(true);
         b.Show(false);
     }
+    if (qv_) qv_->Redock();
     Invalidate();
 }
 
@@ -188,6 +190,21 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
     D2D1_RECT_F mb = MenuBtnRect();
     if (hoverMenu_) FillRound(mb, 7, c.hoverStrong);
     for (int i = 0; i < 3; ++i) LineH(mb.left + 9, mb.right - 9, (mb.top + mb.bottom) / 2 - 5 + i * 5, c.text2, 1.5f);
+    // 자주 쓰는 기능 단추 (화면을 줄이지 않도록 상태 줄 안에) — 마우스를 올리면 오른쪽에 설명
+    {
+        TabState* at = Active().Active();
+        bool pc = !at || IsDrivesPath(at->path);
+        bool on[4] = {qv_ && qv_->IsOpen(), false, false, !pc && at && Cfg().IsFavorite(at->path)};
+        bool dim[4] = {false, false, undo_.empty(), pc};
+        const wchar_t* em[4] = {L"1F440", L"26A1", L"21A9", L"2B50"};
+        for (int i = 0; i < 4; ++i) {
+            D2D1_RECT_F r = StatusBtnRect(i);
+            if (on[i]) FillRound(r, 7, c.accentSoft);
+            else if (hoverStatus_ == i && !dim[i]) FillRound(r, 7, c.hoverStrong);
+            float cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+            Emoji(em[i], D2D1::RectF(cx - 8, cy - 8, cx + 8, cy + 8), dim[i] ? 0.35f : 1.f);
+        }
+    }
 
     Pane& p = Active();
     TabState* t = p.Active();
@@ -229,22 +246,35 @@ void MainWindow::OnPaint(ID2D1DeviceContext*) {
         }
     }
     if (ops_.Busy()) right = L"작업 진행 중    " + right;
-    Text(left, fStatus_.Get(), D2D1::RectF(44, top, W * 0.62f, H), c.text2);
-    // 방금 끝난 일 알림 (몇 초 뒤 사라짐) — 남은 공간 자리에 잠깐 보여 줌
-    if (!toastText_.empty() && GetTickCount64() - toastAt_ < 4500) {
+    float leftX = StatusBtnRect(3).right + 10;
+    float leftEnd = W * 0.62f;
+    toastRect_ = {};
+    if (hoverStatus_ >= 0) {
+        // 단추 설명
+        std::wstring hint = StatusBtnHint(hoverStatus_);
+        float tw = MeasureText(fStatus_.Get(), hint) + 12;
+        leftEnd = std::min(leftEnd, W - 12 - tw - 12);
+        Text(hint, fStatus_.Get(), D2D1::RectF(std::max(leftX, W - 12 - tw), top, W - 12, H), c.text, DWRITE_TEXT_ALIGNMENT_TRAILING);
+    } else if (!toastText_.empty() && GetTickCount64() - toastAt_ < toastMs_) {
+        // 방금 끝난 일 알림 (몇 초 뒤 사라짐) — 되돌릴 수 있으면 눌러서 바로 되돌림
         float tw = MeasureText(fStatusB_.Get(), toastText_) + 30;
-        float x0 = std::max(W * 0.5f, W - 12 - tw);
-        FillRound(D2D1::RectF(x0 - 8, top + 4, W - 6, H - 4), 7, c.accentSoft);
+        float x0 = std::max(W * 0.45f, W - 12 - tw);
+        toastRect_ = D2D1::RectF(x0 - 8, top + 4, W - 6, H - 4);
+        FillRound(toastRect_, 7, toastUndo_ && hoverToast_ ? c.select : c.accentSoft);
         Emoji(toastEmoji_, D2D1::RectF(x0, top + 6.5f, x0 + 15, top + 21.5f));
         Text(toastText_, fStatusB_.Get(), D2D1::RectF(x0 + 22, top, W - 12, H), c.accent);
+        leftEnd = std::min(leftEnd, x0 - 16);
     } else {
         Text(right, fStatus_.Get(), D2D1::RectF(W * 0.5f, top, W - 12, H), c.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
     }
+    Text(left, fStatus_.Get(), D2D1::RectF(leftX, top, std::max(leftX, leftEnd), H), c.text2);
 }
 
 void MainWindow::SetActive(int i) {
     if (!Cfg().dual) i = active_;
+    bool changed = active_ != i;
     active_ = i;
+    if (changed && qv_) qv_->Redock();   // 미리보기는 늘 반대편 창 자리에
     for (auto& p : panes_) { p->Tabs().Invalidate(); p->List().Invalidate(); }
     UpdateTitle();
     Invalidate();
@@ -448,7 +478,7 @@ void MainWindow::ListRename(FileList* l, const std::wstring& from, const std::ws
     a.kind = UndoAction::Kind::Rename;
     a.items.push_back({from, to});
     PushUndo(std::move(a));
-    Toast(L"270F", L"이름을 바꿈 · Ctrl+Z로 되돌리기");
+    Toast(L"270F", L"이름을 '" + newName + L"'(으)로 바꿈", true);
 }
 
 void MainWindow::ListDrop(FileList* l, const std::vector<std::wstring>& files, const std::wstring& targetDir, DWORD effect) {
@@ -512,8 +542,7 @@ void MainWindow::StartJob(ops::Kind kind, std::vector<std::wstring> sources, con
             if (r.aborted) { t = L"작업을 멈춤 · 처리한 " + std::to_wstring(r.itemsDone) + L"개는 그대로 둠"; e = L"26D4"; }
             if (r.skipped) t += L" · 건너뜀 " + std::to_wstring(r.skipped) + L"개";
             if (!r.failures.empty()) t += L" · 못 한 것 " + std::to_wstring(r.failures.size()) + L"개";
-            if (undoable) t += L" · Ctrl+Z로 되돌리기";
-            Toast(e, t);
+            Toast(e, t, undoable);
         }
         Invalidate();
     });
@@ -681,12 +710,41 @@ void MainWindow::MakeShortcuts(const std::vector<std::wstring>& files, const std
     else if (!files.empty()) Toast(L"1F517", std::to_wstring(files.size()) + L"개 바로 가기를 만듦");
 }
 
-void MainWindow::Toast(const wchar_t* emoji, const std::wstring& text) {
+void MainWindow::Toast(const wchar_t* emoji, const std::wstring& text, bool undoable, UINT ms) {
     toastEmoji_ = emoji;
-    toastText_ = text;
+    toastText_ = undoable ? text + L" · 눌러서 되돌리기" : text;
+    toastUndo_ = undoable;
+    toastMs_ = ms;
     toastAt_ = GetTickCount64();
-    SetTimer(hwnd_, 78, 4600, nullptr);
+    SetTimer(hwnd_, 78, ms + 100, nullptr);
     Invalidate();
+}
+
+void MainWindow::ShowNewFeatureTip() {
+    if (Cfg().tipVersion >= 2 || shotMode_) return;
+    Cfg().tipVersion = 2;
+    Toast(L"2728", L"새 기능 · Space 미리보기 · Shift 퀵메뉴 · Ctrl+Z 되돌리기 · 왼쪽 아래 단추로도 됨", false, 12000);
+    Cfg().Save();
+}
+
+D2D1_RECT_F MainWindow::StatusBtnRect(int i) const {
+    float H = ClientH();
+    float x = 38 + i * 30.f;
+    return D2D1::RectF(x, H - StatusH() + 3, x + 28, H - 3);
+}
+
+std::wstring MainWindow::StatusBtnHint(int i) {
+    TabState* t = Active().Active();
+    bool pc = !t || IsDrivesPath(t->path);
+    switch (i) {
+    case 0: return qv_ && qv_->IsOpen() ? L"미리보기 닫기 · Space" : L"미리보기 · Space (방향키로 다음 파일)";
+    case 1: return L"퀵메뉴: PDF·그림·압축 바로 작업 · 미리보기 중 Shift";
+    case 2: return undo_.empty() ? L"되돌릴 작업 없음 · Ctrl+Z" : L"되돌리기: " + undo_.back().Label() + L" · Ctrl+Z";
+    case 3:
+        if (pc) return L"즐겨찾기는 폴더를 연 뒤 추가 · 내 PC에서 Delete로 빼기";
+        return Cfg().IsFavorite(t->path) ? L"즐겨찾기에서 빼기 · Ctrl+D" : L"이 폴더를 즐겨찾기에 추가 (내 PC 맨 위) · Ctrl+D";
+    }
+    return L"";
 }
 
 // ── 되돌리기 ──
@@ -703,6 +761,8 @@ std::wstring MainWindow::UndoAction::Label() const {
 }
 
 void MainWindow::PushUndo(UndoAction a) {
+    // 알림을 눌러 되돌리는 대상이 바뀌므로 이전 '되돌리기' 알림은 거둠 (알림을 띄우는 곳은 이 뒤에 다시 띄움)
+    if (toastUndo_) { toastText_.clear(); toastUndo_ = false; hoverToast_ = false; Invalidate(); }
     undo_.push_back(std::move(a));
     if (undo_.size() > 30) undo_.erase(undo_.begin());
 }
@@ -815,7 +875,7 @@ void MainWindow::ToggleQuickView() {
     if (qv_ && qv_->IsOpen()) { qv_->Close(); return; }
     Pane& p = Active();
     TabState* t = p.Active();
-    if (!t || t->focus < 0 || t->focus >= (int)t->items.size()) { MessageBeep(MB_ICONWARNING); return; }
+    if (!t || t->focus < 0 || t->focus >= (int)t->items.size()) { Toast(L"1F440", L"미리볼 파일을 먼저 고름"); return; }
     if (!qv_) qv_ = std::make_unique<qv::QuickView>(this);
     qv_->Show(hwnd_, p.List().FullPath(t->focus), t->items[t->focus].isDir());
 }
@@ -830,6 +890,25 @@ void MainWindow::UpdateQuickView() {
 }
 
 void MainWindow::QuickViewClosed() { Invalidate(); }
+
+bool MainWindow::QuickViewDockRect(RECT& r) {
+    if (!IsWindowVisible(hwnd_) || IsIconic(hwnd_)) return false;
+    RECT rc;
+    GetClientRect(hwnd_, &rc);
+    int top = PxI(TabH()), bottom = rc.bottom - PxI(StatusH());
+    if (Cfg().dual) {
+        D2D1_RECT_F sp = SplitterRect();
+        int sx = PxI(sp.left), sw = PxI(5);
+        r = active_ == 0 ? RECT{sx + sw, top, rc.right, bottom} : RECT{0, top, sx, bottom};
+    } else {
+        // 한 창 보기: 오른쪽 절반, 주소 줄 아래부터 (경로·거르기는 계속 보이게)
+        int w = std::max(PxI(420), (int)(rc.right * 0.5));
+        r = RECT{rc.right - w, PxI(TabH() * 2), rc.right, bottom};
+    }
+    if (r.right - r.left < PxI(320) || r.bottom - r.top < PxI(240)) return false;
+    MapWindowPoints(hwnd_, nullptr, reinterpret_cast<POINT*>(&r), 2);
+    return true;
+}
 
 void MainWindow::ReleasePreviewOf(const std::vector<std::wstring>& paths) {
     if (!qv_ || !qv_->IsOpen() || qv_->Path().empty()) return;
@@ -894,12 +973,12 @@ std::vector<ui::MenuItem> MainWindow::QuickMenuItems(const std::vector<std::wstr
     return v;
 }
 
-void MainWindow::ShowQuickMenu(POINT pt, std::vector<std::wstring> paths) {
+void MainWindow::ShowQuickMenu(POINT pt, std::vector<std::wstring> paths, bool above) {
     if (paths.empty()) {
-        if (IsDrivesPath(Active().Path())) return;
+        if (IsDrivesPath(Active().Path())) { Toast(L"26A1", L"퀵메뉴는 폴더 안의 파일을 고른 뒤 씀"); return; }
         for (int i : Active().List().TargetIndexes()) paths.push_back(Active().List().FullPath(i));
     }
-    if (paths.empty()) return;
+    if (paths.empty()) { Toast(L"26A1", L"파일을 먼저 고르면 PDF·그림·압축 작업이 나옴"); return; }
     std::vector<std::wstring> pdfs, imgs, zips;
     for (auto& f : paths) {
         if (qm::IsPdf(f)) pdfs.push_back(f);
@@ -907,7 +986,7 @@ void MainWindow::ShowQuickMenu(POINT pt, std::vector<std::wstring> paths) {
         else if (qm::IsZip(f)) zips.push_back(f);
     }
     std::vector<ui::MenuItem> v = QuickMenuItems(paths);
-    int cmd = ui::PopupMenu(hwnd_, pt, v);
+    int cmd = ui::PopupMenu(hwnd_, pt, v, above);
     switch (cmd) {
     case 1:
         if (qv_ && qv_->IsOpen()) qv_->Close();
@@ -953,7 +1032,7 @@ void MainWindow::OnQuickMenuDone(qm::OpResult* rp) {
     }
     if (!r->failures.empty()) ui::ShowFailures(hwnd_, L"일부 항목을 처리하지 못함", r->failures);
     if (r->aborted) Toast(L"26D4", L"작업을 멈춤");
-    else if (!made.empty() || r->skipped || r->failures.empty()) Toast(L"2705", r->done + (made.empty() ? L"" : L" · Ctrl+Z로 되돌리기"));
+    else if (!made.empty() || r->skipped || r->failures.empty()) Toast(L"2705", r->done, !made.empty());
     Invalidate();
 }
 
@@ -1146,6 +1225,7 @@ void MainWindow::ShowMain() {
     else if (!IsWindowVisible(hwnd_)) ShowWindow(hwnd_, Cfg().maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     SetForegroundWindow(hwnd_);
     SetFocus(Active().List().hwnd());
+    ShowNewFeatureTip();
 }
 
 void MainWindow::ToggleMain() {
@@ -1305,6 +1385,9 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         D2DWindow::OnMessage(msg, wp, lp);
         LayoutChildren();
         return 0;
+    case WM_MOVE:
+        if (qv_) qv_->Redock();
+        break;
     case WM_GETMINMAXINFO: {
         auto* mi = reinterpret_cast<MINMAXINFO*>(lp);
         mi->ptMinTrackSize = {PxI(560), PxI(340)};
@@ -1335,12 +1418,17 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         }
         D2D1_RECT_F mb = MenuBtnRect();
         bool hm = x >= mb.left && x <= mb.right && y >= mb.top && y <= mb.bottom;
-        if (hm != hoverMenu_) { hoverMenu_ = hm; Invalidate(); }
+        int hs = -1;
+        for (int i = 0; i < 4; ++i) { D2D1_RECT_F r = StatusBtnRect(i); if (x >= r.left && x < r.right && y >= r.top && y < r.bottom) hs = i; }
+        bool ht = toastUndo_ && toastRect_.right > toastRect_.left && x >= toastRect_.left && x < toastRect_.right && y >= toastRect_.top && y < toastRect_.bottom;
+        if (hm != hoverMenu_ || hs != hoverStatus_ || ht != hoverToast_) { hoverMenu_ = hm; hoverStatus_ = hs; hoverToast_ = ht; Invalidate(); }
         TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
         TrackMouseEvent(&tme);
         return 0;
     }
-    case WM_MOUSELEAVE: if (hoverMenu_) { hoverMenu_ = false; Invalidate(); } return 0;
+    case WM_MOUSELEAVE:
+        if (hoverMenu_ || hoverStatus_ >= 0 || hoverToast_) { hoverMenu_ = false; hoverStatus_ = -1; hoverToast_ = false; Invalidate(); }
+        return 0;
     case WM_LBUTTONDOWN: {
         float x = Dip(GET_X_LPARAM(lp)), y = Dip(GET_Y_LPARAM(lp));
         D2D1_RECT_F mb = MenuBtnRect();
@@ -1348,6 +1436,29 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             POINT pt{PxI(mb.left), PxI(mb.top) - PxI(2)};
             ClientToScreen(hwnd_, &pt);
             ShowAppMenu(pt);
+            return 0;
+        }
+        for (int i = 0; i < 4; ++i) {
+            D2D1_RECT_F r = StatusBtnRect(i);
+            if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) continue;
+            TabState* at = Active().Active();
+            if (i == 0) ToggleQuickView();
+            else if (i == 1) {
+                POINT pt{PxI(r.left), PxI(r.top) - PxI(2)};
+                ClientToScreen(hwnd_, &pt);
+                ShowQuickMenu(pt, {}, true);
+            } else if (i == 2) Undo();
+            else if (i == 3 && at && !IsDrivesPath(at->path)) ToggleFavorite(at->path);
+            SetFocus(Active().List().hwnd());
+            Invalidate();
+            return 0;
+        }
+        if (toastUndo_ && toastRect_.right > toastRect_.left && x >= toastRect_.left && x < toastRect_.right && y >= toastRect_.top &&
+            y < toastRect_.bottom) {
+            toastText_.clear();
+            toastUndo_ = false;
+            Undo();
+            SetFocus(Active().List().hwnd());
             return 0;
         }
         if (Cfg().dual) {
@@ -1364,6 +1475,10 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_SETCURSOR:
+        if ((HWND)wp == hwnd_ && LOWORD(lp) == HTCLIENT && (hoverToast_ || hoverStatus_ >= 0 || hoverMenu_)) {
+            SetCursor(LoadCursor(nullptr, IDC_HAND));
+            return TRUE;
+        }
         if (LOWORD(lp) == HTCLIENT && Cfg().dual) {
             POINT pt; GetCursorPos(&pt); ScreenToClient(hwnd_, &pt);
             D2D1_RECT_F sp = SplitterRect();
@@ -1396,7 +1511,7 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_TIMER:
         if (wp == 100 || wp == 101) { KillTimer(hwnd_, wp); panes_[wp - 100]->OnDirChanged(); }
         else if (wp == 77) { ops_.Tick(); Invalidate(); }
-        else if (wp == 78) { KillTimer(hwnd_, 78); toastText_.clear(); Invalidate(); }
+        else if (wp == 78) { KillTimer(hwnd_, 78); toastText_.clear(); toastUndo_ = false; hoverToast_ = false; Invalidate(); }
         return 0;
     case WM_APP_OPS_CALL: ops_.OnCall(lp); return 0;
     case WM_APP_OPS_DONE: ops_.OnDone(lp); Invalidate(); return 0;
@@ -1480,6 +1595,91 @@ static void WriteUtf8(const std::wstring& path, const std::wstring& text) {
     CloseHandle(h);
 }
 
+// 견본 PDF (2쪽, 글자·색 상자) — 오프셋 표를 계산해 바르게 씀
+static void WriteSamplePdf(const std::wstring& path) {
+    std::string c1 = "0.19 0.51 0.96 rg 50 690 495 100 re f BT /F1 30 Tf 1 1 1 rg 72 728 Td (Feather Explorer) Tj ET "
+                     "BT /F1 15 Tf 0.2 0.22 0.25 rg 50 640 Td (Quick View: PDF pages rendered by the built-in Windows engine) Tj ET "
+                     "0.93 0.95 0.98 rg 50 300 495 300 re f 0.98 0.84 0.4 rg 120 380 140 140 re f 0.29 0.55 0.43 rg 320 380 160 90 re f "
+                     "BT /F1 12 Tf 0.45 0.48 0.52 rg 50 260 Td (Page 1 of 2) Tj ET";
+    std::string c2 = "0.29 0.55 0.43 rg 50 690 495 100 re f BT /F1 28 Tf 1 1 1 rg 72 728 Td (Page 2) Tj ET "
+                     "BT /F1 14 Tf 0.2 0.22 0.25 rg 50 640 Td (Scroll with the mouse wheel to move between pages.) Tj ET";
+    std::vector<std::string> objs = {
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+        "<< /Length " + std::to_string(c1.size()) + " >>\nstream\n" + c1 + "\nendstream",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>",
+        "<< /Length " + std::to_string(c2.size()) + " >>\nstream\n" + c2 + "\nendstream",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"};
+    std::string out = "%PDF-1.4\n";
+    std::vector<size_t> off;
+    for (size_t i = 0; i < objs.size(); ++i) {
+        off.push_back(out.size());
+        out += std::to_string(i + 1) + " 0 obj\n" + objs[i] + "\nendobj\n";
+    }
+    size_t xref = out.size();
+    out += "xref\n0 " + std::to_string(objs.size() + 1) + "\n0000000000 65535 f \n";
+    for (size_t o : off) { char b[32]; snprintf(b, sizeof(b), "%010zu 00000 n \n", o); out += b; }
+    out += "trailer\n<< /Size " + std::to_string(objs.size() + 1) + " /Root 1 0 R >>\nstartxref\n" + std::to_string(xref) + "\n%%EOF\n";
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(h, out.data(), (DWORD)out.size(), &w, nullptr);
+    CloseHandle(h);
+}
+
+// 견본 ZIP (압축하지 않은 형식, 이름은 UTF-8 표시)
+static void WriteSampleZip(const std::wstring& path, const std::vector<std::pair<std::wstring, std::string>>& entries) {
+    auto p16 = [](std::string& b, uint16_t v) { b.push_back((char)(v & 0xFF)); b.push_back((char)(v >> 8)); };
+    auto p32 = [&](std::string& b, uint32_t v) { p16(b, (uint16_t)(v & 0xFFFF)); p16(b, (uint16_t)(v >> 16)); };
+    std::string out, cd;
+    for (auto& [wname, data] : entries) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), (int)wname.size(), nullptr, 0, nullptr, nullptr);
+        std::string name(n, '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wname.c_str(), (int)wname.size(), name.data(), n, nullptr, nullptr);
+        uint32_t o = (uint32_t)out.size();
+        p32(out, 0x04034b50); p16(out, 20); p16(out, 0x800); p16(out, 0); p16(out, 0x6000); p16(out, 0x5D87);
+        p32(out, 0); p32(out, (uint32_t)data.size()); p32(out, (uint32_t)data.size()); p16(out, (uint16_t)name.size()); p16(out, 0);
+        out += name; out += data;
+        p32(cd, 0x02014b50); p16(cd, 20); p16(cd, 20); p16(cd, 0x800); p16(cd, 0); p16(cd, 0x6000); p16(cd, 0x5D87);
+        p32(cd, 0); p32(cd, (uint32_t)data.size()); p32(cd, (uint32_t)data.size()); p16(cd, (uint16_t)name.size());
+        p16(cd, 0); p16(cd, 0); p16(cd, 0); p16(cd, 0); p32(cd, 0); p32(cd, o);
+        cd += name;
+    }
+    uint32_t co = (uint32_t)out.size();
+    out += cd;
+    p32(out, 0x06054b50); p16(out, 0); p16(out, 0); p16(out, (uint16_t)entries.size()); p16(out, (uint16_t)entries.size());
+    p32(out, (uint32_t)cd.size()); p32(out, co); p16(out, 0);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(h, out.data(), (DWORD)out.size(), &w, nullptr);
+    CloseHandle(h);
+}
+
+// 견본 음악 (1.5초 라 음, WAV)
+static void WriteSampleWav(const std::wstring& path) {
+    const int rate = 44100, n = rate * 3 / 2;
+    std::string pcm(n * 2, '\0');
+    for (int i = 0; i < n; ++i) {
+        double env = std::min(1.0, std::min(i, n - i) / 2000.0);
+        int16_t v = (int16_t)(std::sin(2 * 3.14159265358979 * 440.0 * i / rate) * 9000 * env);
+        pcm[i * 2] = (char)(v & 0xFF);
+        pcm[i * 2 + 1] = (char)((v >> 8) & 0xFF);
+    }
+    std::string h = "RIFF";
+    auto p32 = [&](uint32_t v) { for (int k = 0; k < 4; ++k) h.push_back((char)((v >> (k * 8)) & 0xFF)); };
+    auto p16 = [&](uint16_t v) { h.push_back((char)(v & 0xFF)); h.push_back((char)(v >> 8)); };
+    p32(36 + (uint32_t)pcm.size()); h += "WAVEfmt "; p32(16); p16(1); p16(1); p32(rate); p32(rate * 2); p16(2); p16(16);
+    h += "data"; p32((uint32_t)pcm.size());
+    h += pcm;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(f, h.data(), (DWORD)h.size(), &w, nullptr);
+    CloseHandle(f);
+}
+
 void MainWindow::RunShots(const std::wstring& dir) {
     shotMode_ = true;
     CreateDirectoryW(dir.c_str(), nullptr);
@@ -1497,6 +1697,11 @@ void MainWindow::RunShots(const std::wstring& dir) {
               L"{\n  \"이름\": \"깃털 탐색기\",\n  \"버전\": \"0.3\",\n  \"미리보기\": {\n    \"단축키\": \"Space\",\n"
               L"    \"퀵메뉴\": \"Shift\",\n    \"지원\": [\"그림\", \"PDF\", \"한글\", \"동영상\", \"ZIP\"]\n  },\n"
               L"  \"가볍게\": true,\n  \"빠르게\": true\n}\n");
+    WriteSamplePdf(util::Join(root, L"안내서.pdf"));
+    WriteSampleZip(util::Join(root, L"자료 묶음.zip"), {{L"보고서/", ""}, {L"보고서/1분기 실적.hwpx", std::string(48213, 'x')},
+                                                       {L"보고서/2분기 실적.hwpx", std::string(51102, 'x')}, {L"사진/", ""},
+                                                       {L"사진/깃털이.png", std::string(182230, 'x')}, {L"읽어 보기.txt", "hello"}});
+    WriteSampleWav(util::Join(root, L"알림음.wav"));
     std::wstring pics = util::Join(root, L"사진");
     for (int i = 1; i <= 14; ++i) WriteSample(util::Join(pics, L"IMG_20261" + std::to_wstring(100 + i) + L".jpg"), 1800000 + i * 33331);
 
@@ -1622,6 +1827,28 @@ void MainWindow::RunShots(const std::wstring& dir) {
     Pump(800);
     if (qv_ && qv_->hwnd())
         ui::ShotMenu(hwnd_, qv_->MenuAnchor(), QuickMenuItems({util::Join(root, L"깃털이 풍경.bmp")}), false, util::Join(dir, L"12-quickmenu.png"));
+    // PDF·ZIP·음악 미리보기
+    focusName(L"안내서.pdf");
+    UpdateQuickView();
+    Pump(2500);
+    if (qv_ && qv_->hwnd()) CaptureWindowPng(qv_->hwnd(), util::Join(dir, L"13-quickview-pdf.png"));
+    focusName(L"자료 묶음.zip");
+    UpdateQuickView();
+    Pump(900);
+    if (qv_ && qv_->hwnd()) CaptureWindowPng(qv_->hwnd(), util::Join(dir, L"14-quickview-zip.png"));
+    focusName(L"알림음.wav");
+    UpdateQuickView();
+    Pump(1200);
+    if (qv_ && qv_->hwnd()) CaptureWindowPng(qv_->hwnd(), util::Join(dir, L"15-quickview-music.png"));
+    // 전체 화면: 미리보기가 반대편 창 자리에 붙고, 상태 줄 단추 설명이 보이는 모습
+    focusName(L"깃털이 풍경.bmp");
+    UpdateQuickView();
+    SetForegroundWindow(hwnd_);
+    hoverStatus_ = 0;
+    Invalidate();
+    Pump(1200);
+    CaptureWindowPng(hwnd_, util::Join(dir, L"16-preview-docked.png"), true);
+    hoverStatus_ = -1;
     if (qv_) qv_->Close();
     Cfg().theme = 0;
 }

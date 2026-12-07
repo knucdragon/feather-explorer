@@ -1,10 +1,13 @@
 // 파일 작업 엔진 자동 시험 — 빌드마다 실행 (대원칙: 파일 손실 금지)
 #include "../src/fileops.h"
 #include "../src/util.h"
+#include "../src/previewdata.h"
+#include "../src/quickmenu.h"
 #include <cstdio>
 #include <fstream>
 #include <io.h>
 #include <fcntl.h>
+#include <tuple>
 
 static int g_fail = 0, g_pass = 0;
 #define CHECK(cond) do { if (cond) { ++g_pass; } else { ++g_fail; wprintf(L"  실패: %hs (%d행)\n", #cond, __LINE__); } } while (0)
@@ -463,6 +466,131 @@ static void TestRecycleRestore() {
     RmTree(d);
 }
 
+// ── 미리보기: 글 인코딩 판별 ──
+static void TestTextDecode() {
+    std::wstring enc;
+    CHECK(qv::DecodeText("\xEA\xB9\x83\xED\x84\xB8", false, enc) == L"깃털");
+    CHECK(enc == L"UTF-8");
+    CHECK(qv::DecodeText("\xC7\xD1\xB1\xDB", false, enc) == L"한글");   // 한글 윈도(CP949)
+    CHECK(enc.find(L"CP949") != std::wstring::npos);
+    CHECK(qv::DecodeText(std::string("\xFF\xFE" "A\0B\0", 6), false, enc) == L"AB");
+    CHECK(enc == L"UTF-16");
+    // 앞부분만 읽어 마지막 글자가 잘린 UTF-8 → 잘린 글자만 빼고 UTF-8로
+    CHECK(qv::DecodeText("\xEA\xB0\x80\xEB", true, enc) == L"가");
+    CHECK(enc == L"UTF-8");
+    CHECK(qv::LooksBinary(std::string("ab\0cd", 5)));
+    CHECK(!qv::LooksBinary("hello"));
+}
+
+// ── 미리보기: ZIP 안 목록 (압축하지 않은 ZIP을 직접 만들어 읽어 봄) ──
+static void Put16(std::string& b, uint16_t v) { b.push_back((char)(v & 0xFF)); b.push_back((char)(v >> 8)); }
+static void Put32(std::string& b, uint32_t v) { Put16(b, (uint16_t)(v & 0xFFFF)); Put16(b, (uint16_t)(v >> 16)); }
+static void WriteStoredZip(const std::wstring& path, const std::vector<std::tuple<std::string, std::string, bool>>& entries) {
+    std::string out, cd;
+    for (auto& [name, data, utf8] : entries) {
+        uint32_t off = (uint32_t)out.size();
+        uint16_t flags = utf8 ? 0x800 : 0;
+        Put32(out, 0x04034b50); Put16(out, 20); Put16(out, flags); Put16(out, 0); Put16(out, 0); Put16(out, 0x5B87);
+        Put32(out, 0); Put32(out, (uint32_t)data.size()); Put32(out, (uint32_t)data.size());
+        Put16(out, (uint16_t)name.size()); Put16(out, 0);
+        out += name; out += data;
+        Put32(cd, 0x02014b50); Put16(cd, 20); Put16(cd, 20); Put16(cd, flags); Put16(cd, 0); Put16(cd, 0); Put16(cd, 0x5B87);
+        Put32(cd, 0); Put32(cd, (uint32_t)data.size()); Put32(cd, (uint32_t)data.size());
+        Put16(cd, (uint16_t)name.size()); Put16(cd, 0); Put16(cd, 0); Put16(cd, 0); Put16(cd, 0); Put32(cd, 0); Put32(cd, off);
+        cd += name;
+    }
+    uint32_t cdOff = (uint32_t)out.size();
+    out += cd;
+    Put32(out, 0x06054b50); Put16(out, 0); Put16(out, 0); Put16(out, (uint16_t)entries.size()); Put16(out, (uint16_t)entries.size());
+    Put32(out, (uint32_t)cd.size()); Put32(out, cdOff); Put16(out, 0);
+    WriteFile(path, out);
+}
+
+static void TestZipList() {
+    std::wstring d = Fresh(L"ziplist");
+    std::wstring z = Join(d, L"묶음.zip");
+    WriteStoredZip(z, {{"\xED\x8F\xB4\xEB\x8D\x94/", "", true},                           // 폴더/ (UTF-8 표시)
+                       {"\xED\x8F\xB4\xEB\x8D\x94/\xEA\xB0\x80.txt", "hello", true},      // 폴더/가.txt
+                       {"\xC7\xD1\xB1\xDB.txt", "abc", false}});                          // 한글.txt (한글 윈도 이름)
+    qv::ZipList zl;
+    CHECK(qv::ReadZip(z, zl));
+    CHECK(zl.error.empty());
+    CHECK(zl.entries.size() == 3);
+    if (zl.entries.size() == 3) {
+        CHECK(zl.entries[0].name == L"폴더\\" && zl.entries[0].dir);
+        CHECK(zl.entries[1].name == L"폴더\\가.txt" && zl.entries[1].size == 5 && !zl.entries[1].dir);
+        CHECK(zl.entries[2].name == L"한글.txt" && zl.entries[2].size == 3);
+    }
+    CHECK(zl.total == 8);
+    WriteFile(Join(d, L"가짜.zip"), "not a zip file at all");
+    qv::ZipList bad;
+    CHECK(!qv::ReadZip(Join(d, L"가짜.zip"), bad) && !bad.error.empty());
+    RmTree(d);
+}
+
+// ── 퀵메뉴: 그림 작업 (원본은 그대로, 새 파일) ──
+static void WriteBmpFile(const std::wstring& path, int W, int H) {
+    int stride = (W * 3 + 3) & ~3;
+    std::string px((size_t)stride * H, '\0');
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) { size_t i = (size_t)y * stride + x * 3; px[i] = (char)(x & 0xFF); px[i + 1] = (char)(y & 0xFF); px[i + 2] = (char)0x80; }
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    ih.biSize = sizeof(ih); ih.biWidth = W; ih.biHeight = H; ih.biPlanes = 1; ih.biBitCount = 24; ih.biSizeImage = (DWORD)px.size();
+    fh.bfType = 0x4D42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + (DWORD)px.size();
+    std::string all((const char*)&fh, sizeof(fh));
+    all.append((const char*)&ih, sizeof(ih));
+    all += px;
+    WriteFile(path, all);
+}
+static bool ImgSize(const std::wstring& path, UINT& w, UINT& h) {
+    Com<IWICImagingFactory> f = qv::NewWic();
+    Com<IWICBitmapDecoder> dec;
+    Com<IWICBitmapFrameDecode> fr;
+    if (!f || FAILED(f->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, dec.Put())) ||
+        FAILED(dec->GetFrame(0, fr.Put())))
+        return false;
+    return SUCCEEDED(fr->GetSize(&w, &h));
+}
+
+static void TestImageOps() {
+    HRESULT hrCo = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    std::wstring d = Fresh(L"imgops");
+    std::wstring big = Join(d, L"큰 사진.bmp"), small = Join(d, L"작은 그림.bmp");
+    WriteBmpFile(big, 2400, 1600);
+    WriteBmpFile(small, 300, 200);
+    std::string bigBefore = ReadAll(big);
+    UINT w = 0, h = 0;
+    {
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::Shrink1920, {big, small}));
+        for (auto& f : r->failures) wprintf(L"  그림 실패: %ls — %ls\n", f.path.c_str(), f.reason.c_str());
+        CHECK(r->failures.empty());
+        CHECK(r->created.size() == 1 && r->skipped == 1);   // 작은 그림은 이미 작아서 건너뜀
+        CHECK(Exists(Join(d, L"큰 사진_1920px.bmp")));
+        CHECK(ImgSize(Join(d, L"큰 사진_1920px.bmp"), w, h) && w == 1920 && h == 1280);
+        CHECK(ReadAll(big) == bigBefore);                    // 원본 그대로
+    }
+    {
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::RotateLeft, {small}));
+        CHECK(r->created.size() == 1);
+        CHECK(ImgSize(Join(d, L"작은 그림_회전.bmp"), w, h) && w == 200 && h == 300);
+    }
+    {
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::ToPng, {small}));
+        CHECK(r->created.size() == 1);
+        CHECK(ImgSize(Join(d, L"작은 그림.png"), w, h) && w == 300 && h == 200);
+        std::unique_ptr<qm::OpResult> r2(qm::RunImageOp(qm::ImgOp::ToPng, {small}));   // 같은 이름이 있으면 덮어쓰지 않고 새 이름
+        CHECK(r2->created.size() == 1 && !util::PathEquals(r2->created[0].second, Join(d, L"작은 그림.png")));
+    }
+    {
+        std::unique_ptr<qm::OpResult> r(qm::RunImageOp(qm::ImgOp::ToJpg, {small}));
+        CHECK(r->created.size() == 1);
+        CHECK(ImgSize(Join(d, L"작은 그림.jpg"), w, h) && w == 300 && h == 200);
+    }
+    CHECK(CountTempParts(d) == 0);
+    RmTree(d);
+    if (SUCCEEDED(hrCo)) CoUninitialize();
+}
+
 int wmain() {
     SetConsoleOutputCP(CP_UTF8);
 #ifdef _MSC_VER
@@ -492,6 +620,9 @@ int wmain() {
     TestCrossVolumeMove();
     TestCreatedForUndo();
     TestRecycleRestore();
+    TestTextDecode();
+    TestZipList();
+    TestImageOps();
 
     RmTree(g_root);
     wprintf(L"\n결과: 통과 %d, 실패 %d\n", g_pass, g_fail);

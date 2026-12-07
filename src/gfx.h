@@ -118,6 +118,7 @@ private:
 };
 
 // 창 그림을 PNG로 저장 (화면 확인용)
-bool CaptureWindowPng(HWND hwnd, const std::wstring& path);
+// fromScreen: 화면에 보이는 그대로(위에 뜬 다른 창까지) 찍음
+bool CaptureWindowPng(HWND hwnd, const std::wstring& path, bool fromScreen = false);
 
 } // namespace gfx

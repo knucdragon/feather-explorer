@@ -1,4 +1,5 @@
 #include "quickview.h"
+#include "previewdata.h"
 #include "util.h"
 #include "settings.h"
 #include <dwmapi.h>
@@ -71,81 +72,7 @@ bool PreviewHandlerFor(const std::wstring& ext, CLSID& out) {
     return SUCCEEDED(CLSIDFromString(buf, &out));
 }
 
-Com<IWICImagingFactory> NewWic() {
-    Com<IWICImagingFactory> f;
-    CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), f.PutVoid());
-    return f;
-}
-
-// 화면에 그릴 수 있는 형식(미리 곱한 알파 BGRA)으로 메모리에 풀어 둠
-Com<IWICBitmap> ToPbgra(IWICImagingFactory* f, IWICBitmapSource* src) {
-    Com<IWICBitmap> out;
-    Com<IWICFormatConverter> conv;
-    if (FAILED(f->CreateFormatConverter(conv.Put()))) return out;
-    if (FAILED(conv->Initialize(src, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom))) return out;
-    f->CreateBitmapFromSource(conv.Get(), WICBitmapCacheOnLoad, out.Put());
-    return out;
-}
-
-// EXIF 방향(휴대폰 사진) 읽기: 1 그대로 … 8
-int Orientation(IWICBitmapFrameDecode* frame) {
-    Com<IWICMetadataQueryReader> qr;
-    if (FAILED(frame->GetMetadataQueryReader(qr.Put()))) return 1;
-    for (const wchar_t* q : {L"/app1/ifd/{ushort=274}", L"/ifd/{ushort=274}"}) {
-        PROPVARIANT v;
-        PropVariantInit(&v);
-        if (SUCCEEDED(qr->GetMetadataByName(q, &v))) {
-            int o = (v.vt == VT_UI2) ? v.uiVal : 1;
-            PropVariantClear(&v);
-            if (o >= 1 && o <= 8) return o;
-        }
-    }
-    return 1;
-}
-
-WICBitmapTransformOptions OrientTransform(int o) {
-    switch (o) {
-    case 2: return WICBitmapTransformFlipHorizontal;
-    case 3: return WICBitmapTransformRotate180;
-    case 4: return WICBitmapTransformFlipVertical;
-    case 5: return (WICBitmapTransformOptions)(WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal);
-    case 6: return WICBitmapTransformRotate90;
-    case 7: return (WICBitmapTransformOptions)(WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal);
-    case 8: return WICBitmapTransformRotate270;
-    default: return WICBitmapTransformRotate0;
-    }
-}
-
 }  // namespace
-
-// 그림 읽기 (긴 쪽이 maxSide보다 크면 줄여서, 방향 바로잡아서) — 퀵메뉴의 그림 작업도 같이 씀
-Com<IWICBitmap> LoadImageOriented(IWICImagingFactory* f, const std::wstring& path, UINT maxSide, UINT* origW, UINT* origH) {
-    Com<IWICBitmap> none;
-    Com<IWICBitmapDecoder> dec;
-    if (FAILED(f->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, dec.Put()))) return none;
-    Com<IWICBitmapFrameDecode> frame;
-    if (FAILED(dec->GetFrame(0, frame.Put()))) return none;
-    UINT w = 0, h = 0;
-    if (FAILED(frame->GetSize(&w, &h)) || !w || !h) return none;
-    int o = Orientation(frame.Get());
-    bool swap = o >= 5;
-    if (origW) *origW = swap ? h : w;
-    if (origH) *origH = swap ? w : h;
-    Com<IWICBitmapSource> src;
-    frame.As(src);
-    if (maxSide && std::max(w, h) > maxSide) {
-        double k = (double)maxSide / std::max(w, h);
-        Com<IWICBitmapScaler> sc;
-        if (SUCCEEDED(f->CreateBitmapScaler(sc.Put())) &&
-            SUCCEEDED(sc->Initialize(frame.Get(), std::max(1u, (UINT)(w * k)), std::max(1u, (UINT)(h * k)), WICBitmapInterpolationModeFant)))
-            sc.As(src);
-    }
-    if (o != 1) {
-        Com<IWICBitmapFlipRotator> fr;
-        if (SUCCEEDED(f->CreateBitmapFlipRotator(fr.Put())) && SUCCEEDED(fr->Initialize(src.Get(), OrientTransform(o)))) fr.As(src);
-    }
-    return ToPbgra(f, src.Get());
-}
 
 namespace {
 
@@ -163,150 +90,6 @@ Com<IWICBitmap> Thumbnail(IWICImagingFactory* f, const std::wstring& path, int s
     DeleteObject(hb);
     if (FAILED(hr)) return none;
     return ToPbgra(f, b.Get());
-}
-
-// ── 글 읽기 (BOM, UTF-8, 아니면 한글 CP949) ──
-std::wstring Widen(UINT cp, const char* p, size_t n, bool strict) {
-    if (!n) return L"";
-    int k = MultiByteToWideChar(cp, strict ? MB_ERR_INVALID_CHARS : 0, p, (int)n, nullptr, 0);
-    if (k <= 0) return L"";
-    std::wstring w(k, L'\0');
-    MultiByteToWideChar(cp, strict ? MB_ERR_INVALID_CHARS : 0, p, (int)n, w.data(), k);
-    return w;
-}
-
-bool ReadHead(const std::wstring& path, size_t max, std::string& out, uint64_t& total) {
-    HANDLE h = CreateFileW(util::LongPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    LARGE_INTEGER sz{};
-    GetFileSizeEx(h, &sz);
-    total = (uint64_t)sz.QuadPart;
-    size_t n = (size_t)std::min<uint64_t>(total, max);
-    out.assign(n, '\0');
-    DWORD got = 0;
-    BOOL ok = n == 0 || ReadFile(h, out.data(), (DWORD)n, &got, nullptr);
-    CloseHandle(h);
-    if (!ok) return false;
-    out.resize(got);
-    return true;
-}
-
-bool LooksBinary(const std::string& b) {
-    if (b.size() >= 2 && (((unsigned char)b[0] == 0xFF && (unsigned char)b[1] == 0xFE) || ((unsigned char)b[0] == 0xFE && (unsigned char)b[1] == 0xFF)))
-        return false;
-    size_t n = std::min<size_t>(b.size(), 8192);
-    for (size_t i = 0; i < n; ++i) if (b[i] == 0) return true;
-    return false;
-}
-
-std::wstring DecodeText(std::string raw, bool cut, std::wstring& enc) {
-    auto u8 = [](unsigned char c) { return c; };
-    if (raw.size() >= 3 && u8(raw[0]) == 0xEF && u8(raw[1]) == 0xBB && u8(raw[2]) == 0xBF) {
-        enc = L"UTF-8";
-        return Widen(CP_UTF8, raw.data() + 3, raw.size() - 3, false);
-    }
-    if (raw.size() >= 2 && u8(raw[0]) == 0xFF && u8(raw[1]) == 0xFE) {
-        enc = L"UTF-16";
-        std::wstring w((raw.size() - 2) / 2, L'\0');
-        memcpy(w.data(), raw.data() + 2, w.size() * 2);
-        return w;
-    }
-    if (raw.size() >= 2 && u8(raw[0]) == 0xFE && u8(raw[1]) == 0xFF) {
-        enc = L"UTF-16 BE";
-        std::wstring w((raw.size() - 2) / 2, L'\0');
-        for (size_t i = 0; i < w.size(); ++i) w[i] = (wchar_t)((u8(raw[2 + i * 2]) << 8) | u8(raw[3 + i * 2]));
-        return w;
-    }
-    // 앞부분만 읽었으면 끝에서 잘린 UTF-8 글자를 떼고 판별
-    if (cut) {
-        size_t k = raw.size(), back = 0;
-        while (k > 0 && back < 3 && (u8(raw[k - 1]) & 0xC0) == 0x80) { --k; ++back; }
-        if (k > 0 && u8(raw[k - 1]) >= 0xC0) raw.resize(k - 1);
-    }
-    std::wstring w = Widen(CP_UTF8, raw.data(), raw.size(), true);
-    if (!w.empty() || raw.empty()) { enc = L"UTF-8"; return w; }
-    enc = L"한글(CP949)";
-    return Widen(949, raw.data(), raw.size(), false);
-}
-
-// ── ZIP 안 목록 (풀지 않고 중앙 목록만 읽음) ──
-uint16_t U16(const BYTE* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-uint32_t U32(const BYTE* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
-uint64_t U64(const BYTE* p) { return (uint64_t)U32(p) | ((uint64_t)U32(p + 4) << 32); }
-
-bool ReadAt(HANDLE h, uint64_t off, void* buf, DWORD n) {
-    LARGE_INTEGER li;
-    li.QuadPart = (LONGLONG)off;
-    if (!SetFilePointerEx(h, li, nullptr, FILE_BEGIN)) return false;
-    DWORD got = 0;
-    return ReadFile(h, buf, n, &got, nullptr) && got == n;
-}
-
-bool IsValidUtf8(const char* p, size_t n) { return n == 0 || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, (int)n, nullptr, 0) > 0; }
-
-bool ReadZip(const std::wstring& path, Loaded& r) {
-    HANDLE h = CreateFileW(util::LongPath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                           OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { r.error = util::ErrorText(GetLastError()); return false; }
-    struct Closer { HANDLE h; ~Closer() { CloseHandle(h); } } closer{h};
-    LARGE_INTEGER sz{};
-    GetFileSizeEx(h, &sz);
-    uint64_t fsize = (uint64_t)sz.QuadPart;
-    if (fsize < 22) { r.error = L"ZIP 파일이 아니거나 손상됨"; return false; }
-    DWORD tail = (DWORD)std::min<uint64_t>(fsize, 65557 + 20);
-    std::vector<BYTE> t(tail);
-    if (!ReadAt(h, fsize - tail, t.data(), tail)) { r.error = L"파일을 읽지 못함"; return false; }
-    int eocd = -1;
-    for (int i = (int)tail - 22; i >= 0; --i) if (U32(&t[i]) == 0x06054b50) { eocd = i; break; }
-    if (eocd < 0) { r.error = L"ZIP 파일이 아니거나 손상됨"; return false; }
-    uint64_t count = U16(&t[eocd + 10]), cdSize = U32(&t[eocd + 12]), cdOff = U32(&t[eocd + 16]);
-    if ((count == 0xFFFF || cdSize == 0xFFFFFFFF || cdOff == 0xFFFFFFFF) && eocd >= 20 && U32(&t[eocd - 20]) == 0x07064b50) {
-        uint64_t z64 = U64(&t[eocd - 20 + 8]);
-        BYTE b[56];
-        if (ReadAt(h, z64, b, 56) && U32(b) == 0x06064b50) { count = U64(b + 32); cdSize = U64(b + 40); cdOff = U64(b + 48); }
-    }
-    if (cdOff + cdSize > fsize || cdSize > 256ull * 1024 * 1024) { r.error = L"ZIP 목록을 읽지 못함 (손상됐거나 너무 큼)"; return false; }
-    std::vector<BYTE> cd((size_t)cdSize);
-    if (cdSize && !ReadAt(h, cdOff, cd.data(), (DWORD)cdSize)) { r.error = L"ZIP 목록을 읽지 못함"; return false; }
-    size_t p = 0;
-    while (p + 46 <= cd.size() && U32(&cd[p]) == 0x02014b50) {
-        uint16_t flags = U16(&cd[p + 8]);
-        uint16_t mtime = U16(&cd[p + 12]), mdate = U16(&cd[p + 14]);
-        uint64_t csize = U32(&cd[p + 20]), usize = U32(&cd[p + 24]);
-        uint16_t nlen = U16(&cd[p + 28]), xlen = U16(&cd[p + 30]), clen = U16(&cd[p + 32]);
-        if (p + 46 + nlen + xlen + clen > cd.size()) break;
-        const char* nm = (const char*)&cd[p + 46];
-        // 이름: UTF-8 표시가 있거나 UTF-8로 읽히면 UTF-8, 아니면 한글 윈도 방식(CP949)
-        bool utf8 = (flags & 0x800) || IsValidUtf8(nm, nlen);
-        ZipEntry e;
-        e.name = Widen(utf8 ? CP_UTF8 : 949, nm, nlen, false);
-        for (auto& ch : e.name) if (ch == L'/') ch = L'\\';
-        e.dir = !e.name.empty() && e.name.back() == L'\\';
-        e.encrypted = (flags & 1) != 0;
-        // ZIP64 크기
-        const BYTE* x = &cd[p + 46 + nlen];
-        for (size_t k = 0; k + 4 <= xlen;) {
-            uint16_t id = U16(x + k), len = U16(x + k + 2);
-            if (k + 4 + len > xlen) break;
-            if (id == 0x0001) {
-                size_t q = k + 4;
-                if (usize == 0xFFFFFFFF && q + 8 <= k + 4 + len) { usize = U64(x + q); q += 8; }
-                if (csize == 0xFFFFFFFF && q + 8 <= k + 4 + len) { csize = U64(x + q); q += 8; }
-            }
-            k += 4 + len;
-        }
-        e.size = usize;
-        e.csize = csize;
-        FILETIME lt{};
-        if (DosDateTimeToFileTime(mdate, mtime, &lt)) LocalFileTimeToFileTime(&lt, &e.time);
-        if (!e.dir) { r.zipTotal += usize; r.zipPacked += csize; }
-        r.zip.push_back(std::move(e));
-        p += 46 + nlen + xlen + clen;
-        if (r.zip.size() >= 50000) { r.truncated = true; break; }
-    }
-    (void)count;
-    return true;
 }
 
 void ReadFolderSummary(const std::wstring& path, bool showHidden, Loaded& r) {
@@ -744,6 +527,11 @@ D2D1_RECT_F QuickView::ContentRect() const { return D2D1::RectF(0, HeaderH(), Cl
 D2D1_RECT_F QuickView::BtnClose() const { float W = ClientW(); return D2D1::RectF(W - 10 - 36, 9, W - 10, 45); }
 D2D1_RECT_F QuickView::BtnMenu() const { D2D1_RECT_F c = BtnClose(); return D2D1::RectF(c.left - 6 - 92, 11, c.left - 6, 43); }
 D2D1_RECT_F QuickView::BtnOpen() const { D2D1_RECT_F m = BtnMenu(); return D2D1::RectF(m.left - 6 - 64, 11, m.left - 6, 43); }
+D2D1_RECT_F QuickView::BtnDock() const {
+    if (docked_) return D2D1::RectF(0, 0, 0, 0);
+    D2D1_RECT_F o = BtnOpen();
+    return D2D1::RectF(o.left - 6 - 32, 11, o.left - 6, 43);
+}
 
 RECT QuickView::ContentPx() const {
     RECT rc{};
@@ -790,7 +578,9 @@ void QuickView::Show(HWND owner, const std::wstring& path, bool isDir) {
     }
     if (!IsOpen()) {
         RECT r = lastRect_;
-        if (!haveRect_) {
+        RECT dock{};
+        if (docked_ && host_->QuickViewDockRect(dock)) r = dock;
+        else if (!haveRect_) {
             // 처음: 주 창 가운데, 주 창의 62% × 78% (작업 영역 안으로)
             RECT orc{};
             GetWindowRect(owner, &orc);
@@ -826,9 +616,19 @@ void QuickView::Show(HWND owner, const std::wstring& path, bool isDir) {
     Invalidate();
 }
 
+void QuickView::Redock() {
+    if (!IsOpen() || !docked_) return;
+    RECT r{};
+    if (!host_->QuickViewDockRect(r)) return;
+    RECT cur{};
+    GetWindowRect(hwnd_, &cur);
+    if (EqualRect(&cur, &r)) return;
+    SetWindowPos(hwnd_, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
 void QuickView::Close(bool releaseFiles) {
     if (!hwnd_) return;
-    if (IsOpen()) {
+    if (IsOpen() && !docked_) {
         GetWindowRect(hwnd_, &lastRect_);
         haveRect_ = true;
     }
@@ -925,7 +725,13 @@ void QuickView::StartLoad(bool isDir) {
         worker_->Post([=]() {
             auto* r = new Loaded;
             r->gen = gen; r->path = path; r->kind = Kind::Zip;
-            ReadZip(path, *r);
+            ZipList z;
+            ReadZip(path, z);
+            r->zip = std::move(z.entries);
+            r->zipTotal = z.total;
+            r->zipPacked = z.packed;
+            r->truncated = z.truncated;
+            r->error = z.error;
             post(r);
         });
         return;
@@ -1076,10 +882,17 @@ void QuickView::OnPaint(ID2D1DeviceContext*) {
     Fill(D2D1::RectF(0, 0, W, HeaderH()), c.bgBar);
     LineH(0, W, HeaderH() - 0.5f, c.line);
     Emoji(KindEmoji(), D2D1::RectF(16, 15, 40, 39));
-    D2D1_RECT_F bo = BtnOpen(), bm = BtnMenu(), bc = BtnClose();
+    D2D1_RECT_F bo = BtnOpen(), bm = BtnMenu(), bc = BtnClose(), bd = BtnDock();
+    float titleEnd = (docked_ ? bo.left : bd.left) - 12;
     std::wstring name = util::FileName(path_);
-    Text(name, fTitle_.Get(), D2D1::RectF(52, 7, bo.left - 12, 30), c.text);
-    Text(Subtitle(), fSub_.Get(), D2D1::RectF(52, 29, bo.left - 12, 48), c.text3);
+    Text(name, fTitle_.Get(), D2D1::RectF(52, 7, std::max(52.f, titleEnd), 30), c.text);
+    Text(Subtitle(), fSub_.Get(), D2D1::RectF(52, 29, std::max(52.f, titleEnd), 48), c.text3);
+    if (!docked_) {
+        // 옮긴 창을 제자리(반대편 창 자리)로 — 머리글을 두 번 눌러도 됨
+        if (hoverBtn_ == 5) FillRound(bd, 9, c.hoverStrong);
+        float cx = (bd.left + bd.right) / 2, cy = (bd.top + bd.bottom) / 2;
+        Emoji(L"1F4CC", D2D1::RectF(cx - 9, cy - 9, cx + 9, cy + 9));
+    }
     FillRound(bo, 9, hoverBtn_ == 0 ? c.accentHover : c.accent);
     Text(L"열기", fBtn_.Get(), bo, c.onAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
     FillRound(bm, 9, hoverBtn_ == 1 ? c.hoverStrong : c.bg);
@@ -1532,9 +1345,22 @@ LRESULT QuickView::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         if (T) return HTTOP;
         if (B) return HTBOTTOM;
         float x = Dip(p.x), y = Dip(p.y);
-        if (y < HeaderH() && !in(BtnOpen(), x, y) && !in(BtnMenu(), x, y) && !in(BtnClose(), x, y)) return HTCAPTION;
+        if (y < HeaderH() && !in(BtnOpen(), x, y) && !in(BtnMenu(), x, y) && !in(BtnClose(), x, y) && !in(BtnDock(), x, y)) return HTCAPTION;
         return HTCLIENT;
     }
+    case WM_ENTERSIZEMOVE: userSizing_ = true; GetWindowRect(hwnd_, &sizeStart_); break;
+    case WM_EXITSIZEMOVE: {
+        // 사용자가 직접 옮기거나 크기를 바꿨으면 그 자리를 씀 (📌 단추나 머리글 두 번 누르기로 다시 붙음)
+        // 머리글을 눌렀다 떼기만 한 경우(움직임 없음)는 그대로 붙어 있음
+        RECT now{};
+        GetWindowRect(hwnd_, &now);
+        if (userSizing_ && !EqualRect(&now, &sizeStart_)) { docked_ = false; lastRect_ = now; haveRect_ = true; Invalidate(); }
+        userSizing_ = false;
+        break;
+    }
+    case WM_NCLBUTTONDBLCLK:
+        if (wp == HTCAPTION) { docked_ = true; Redock(); Invalidate(); return 0; }
+        break;
     case WM_DPICHANGED: {
         RECT* r = reinterpret_cast<RECT*>(lp);
         SetWindowPos(hwnd_, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -1554,7 +1380,7 @@ LRESULT QuickView::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             Invalidate();
             return 0;
         }
-        int h = in(BtnOpen(), x, y) ? 0 : in(BtnMenu(), x, y) ? 1 : in(BtnClose(), x, y) ? 2 : -1;
+        int h = in(BtnOpen(), x, y) ? 0 : in(BtnMenu(), x, y) ? 1 : in(BtnClose(), x, y) ? 2 : in(BtnDock(), x, y) ? 5 : -1;
         if (kind_ == Kind::Media && y >= ClientH() - FooterH()) {
             if (x >= 16 && x < 52) h = 3;
             else if (x >= 182 && x < ClientW() - 16) h = 4;
@@ -1592,6 +1418,7 @@ LRESULT QuickView::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         else if (b == 1) host_->QuickViewMenu(MenuAnchor());
         else if (b == 2) Close();
         else if (b == 3) MediaToggle();
+        else if (b == 5) { docked_ = true; hoverBtn_ = -1; Redock(); Invalidate(); }
         return 0;
     }
     case WM_LBUTTONDBLCLK: {

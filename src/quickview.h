@@ -5,6 +5,7 @@
 //  - 그 밖: 썸네일 + 파일 정보
 #pragma once
 #include "gfx.h"
+#include "previewdata.h"
 #include <thread>
 #include <deque>
 #include <condition_variable>
@@ -13,13 +14,6 @@ struct IMFPMediaPlayer;
 
 namespace qv {
 
-struct ZipEntry {
-    std::wstring name;
-    uint64_t size = 0, csize = 0;
-    FILETIME time{};
-    bool dir = false, encrypted = false;
-};
-
 struct FolderItem {
     std::wstring name;
     bool dir = false;
@@ -27,9 +21,6 @@ struct FolderItem {
 };
 
 enum class Kind { None, Image, Svg, Text, Pdf, Media, Zip, Folder, Handler, Info };
-
-// 그림 읽기: 휴대폰 사진의 EXIF 방향을 바로잡고, 긴 쪽이 maxSide보다 크면 줄임(0이면 그대로) — 퀵메뉴도 씀
-Com<IWICBitmap> LoadImageOriented(IWICImagingFactory* f, const std::wstring& path, UINT maxSide, UINT* origW, UINT* origH);
 
 // 작업 스레드에서 읽은 결과
 struct Loaded {
@@ -122,6 +113,8 @@ public:
     virtual void QuickViewClosed() = 0;
     virtual void QuickViewMenu(POINT screenPt) = 0;          // ⋯ 단추 → 퀵메뉴
     virtual void QuickViewOpen(const std::wstring& path) = 0; // 기본 앱으로 열기
+    // 붙여 둘 자리(화면 좌표): 두 창 보기면 반대편 창, 한 창이면 오른쪽 절반 — 목록을 가리지 않도록
+    virtual bool QuickViewDockRect(RECT& screen) = 0;
 };
 
 class QuickView : public gfx::D2DWindow {
@@ -136,6 +129,7 @@ public:
     const std::wstring& Path() const { return path_; }
     void OnThemeChanged() override;
     POINT MenuAnchor();   // 퀵메뉴를 띄울 자리 (화면 좌표)
+    void Redock();        // 붙어 있으면 자리를 다시 맞춤 (창 이동·크기·창 전환 때)
 
 protected:
     void OnPaint(ID2D1DeviceContext* dc) override;
@@ -149,6 +143,7 @@ private:
     D2D1_RECT_F BtnOpen() const;
     D2D1_RECT_F BtnMenu() const;
     D2D1_RECT_F BtnClose() const;
+    D2D1_RECT_F BtnDock() const;   // 창을 옮긴 뒤에만 보임: 제자리(반대편 창 자리)로
     RECT ContentPx() const;
     void Reset(bool releaseFiles = false);
     void StartLoad(bool isDir);
@@ -222,9 +217,12 @@ private:
     bool handlerShown_ = false;
     // 작업
     std::unique_ptr<LatestWorker> worker_;
-    int hoverBtn_ = -1, pressBtn_ = -1;   // 0 열기 1 퀵메뉴 2 닫기 3 재생 4 막대
+    int hoverBtn_ = -1, pressBtn_ = -1;   // 0 열기 1 퀵메뉴 2 닫기 3 재생 4 막대 5 제자리
     RECT lastRect_{};
     bool haveRect_ = false;
+    bool docked_ = true;      // 주 창에 붙어 있음 (직접 옮기거나 크기를 바꾸면 떨어짐, 머리글 두 번 누르면 다시 붙음)
+    bool userSizing_ = false;
+    RECT sizeStart_{};
     // 파일 정보 (머리글)
     uint64_t fileSize_ = 0;
     FILETIME fileTime_{};

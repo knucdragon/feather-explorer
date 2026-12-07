@@ -1,5 +1,5 @@
 #include "quickmenu.h"
-#include "quickview.h"
+#include "previewdata.h"
 #include "util.h"
 #include <wincodec.h>
 #include <thread>
@@ -165,51 +165,56 @@ bool Save(IWICImagingFactory* f, IWICBitmap* src, const std::wstring& outPath, c
 
 }  // namespace
 
+OpResult* RunImageOp(ImgOp op, const std::vector<std::wstring>& files) {
+    auto* r = new OpResult;
+    {
+        Com<IWICImagingFactory> f;
+        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), f.PutVoid());
+        for (auto& src : files) {
+            if (!f) { r->failures.push_back({src, L"그림 기능을 불러오지 못함"}); continue; }
+            std::wstring ext = Ext(src);
+            UINT w = 0, h = 0;
+            if (!ImageSize(f.Get(), src, w, h)) { r->failures.push_back({src, L"그림을 열지 못함"}); continue; }
+            UINT maxSide = 0;
+            std::wstring suffix, outExt = In(ext, {L"jpg", L"jpeg", L"png", L"bmp", L"tif", L"tiff"}) ? ext : L"jpg";
+            switch (op) {
+            case ImgOp::Shrink1920:
+                if (std::max(w, h) <= 1920) { r->skipped++; continue; }   // 이미 작음
+                maxSide = 1920; suffix = L"_1920px"; break;
+            case ImgOp::Half: maxSide = std::max(1u, std::max(w, h) / 2); suffix = L"_절반"; break;
+            case ImgOp::ToJpg: outExt = L"jpg"; if (ext == L"jpg" || ext == L"jpeg") suffix = L"_변환"; break;
+            case ImgOp::ToPng: outExt = L"png"; if (ext == L"png") suffix = L"_변환"; break;
+            case ImgOp::RotateLeft: case ImgOp::RotateRight: suffix = L"_회전"; break;
+            }
+            Com<IWICBitmap> bmp = qv::LoadImageOriented(f.Get(), src, maxSide, nullptr, nullptr);
+            if (!bmp) { r->failures.push_back({src, L"그림을 풀지 못함"}); continue; }
+            if (op == ImgOp::RotateLeft || op == ImgOp::RotateRight) {
+                Com<IWICBitmapFlipRotator> fr;
+                Com<IWICBitmap> rot;
+                if (SUCCEEDED(f->CreateBitmapFlipRotator(fr.Put())) &&
+                    SUCCEEDED(fr->Initialize(bmp.Get(), op == ImgOp::RotateLeft ? WICBitmapTransformRotate270 : WICBitmapTransformRotate90)) &&
+                    SUCCEEDED(f->CreateBitmapFromSource(fr.Get(), WICBitmapCacheOnLoad, rot.Put())))
+                    bmp = rot;
+            }
+            std::wstring dir = util::Parent(src);
+            std::wstring name = util::StripExtension(util::FileName(src)) + suffix + L"." + outExt;
+            if (Exists(util::Join(dir, name))) name = util::UniqueName(dir, name, false);
+            std::wstring out = util::Join(dir, name), err;
+            if (Save(f.Get(), bmp.Get(), out, outExt, err)) r->created.push_back({src, out});
+            else r->failures.push_back({src, err});
+        }
+    }
+    const wchar_t* what = op == ImgOp::Shrink1920 || op == ImgOp::Half ? L"크기를 줄인" : op == ImgOp::ToJpg ? L"JPG로 바꾼"
+                        : op == ImgOp::ToPng ? L"PNG로 바꾼" : L"돌린";
+    r->done = std::wstring(what) + L" 그림 " + std::to_wstring(r->created.size()) + L"개를 새로 만듦 (원본은 그대로)";
+    if (r->skipped) r->done += L" · 이미 작은 " + std::to_wstring(r->skipped) + L"개는 건너뜀";
+    return r;
+}
+
 void StartImageOp(HWND notify, ImgOp op, std::vector<std::wstring> files) {
     std::thread([notify, op, files]() {
         CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        auto* r = new OpResult;
-        {
-            Com<IWICImagingFactory> f;
-            CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, __uuidof(IWICImagingFactory), f.PutVoid());
-            for (auto& src : files) {
-                if (!f) { r->failures.push_back({src, L"그림 기능을 불러오지 못함"}); continue; }
-                std::wstring ext = Ext(src);
-                UINT w = 0, h = 0;
-                if (!ImageSize(f.Get(), src, w, h)) { r->failures.push_back({src, L"그림을 열지 못함"}); continue; }
-                UINT maxSide = 0;
-                std::wstring suffix, outExt = In(ext, {L"jpg", L"jpeg", L"png", L"bmp", L"tif", L"tiff"}) ? ext : L"jpg";
-                switch (op) {
-                case ImgOp::Shrink1920:
-                    if (std::max(w, h) <= 1920) { r->skipped++; continue; }   // 이미 작음
-                    maxSide = 1920; suffix = L"_1920px"; break;
-                case ImgOp::Half: maxSide = std::max(1u, std::max(w, h) / 2); suffix = L"_절반"; break;
-                case ImgOp::ToJpg: outExt = L"jpg"; if (ext == L"jpg" || ext == L"jpeg") suffix = L"_변환"; break;
-                case ImgOp::ToPng: outExt = L"png"; if (ext == L"png") suffix = L"_변환"; break;
-                case ImgOp::RotateLeft: case ImgOp::RotateRight: suffix = L"_회전"; break;
-                }
-                Com<IWICBitmap> bmp = qv::LoadImageOriented(f.Get(), src, maxSide, nullptr, nullptr);
-                if (!bmp) { r->failures.push_back({src, L"그림을 풀지 못함"}); continue; }
-                if (op == ImgOp::RotateLeft || op == ImgOp::RotateRight) {
-                    Com<IWICBitmapFlipRotator> fr;
-                    Com<IWICBitmap> rot;
-                    if (SUCCEEDED(f->CreateBitmapFlipRotator(fr.Put())) &&
-                        SUCCEEDED(fr->Initialize(bmp.Get(), op == ImgOp::RotateLeft ? WICBitmapTransformRotate270 : WICBitmapTransformRotate90)) &&
-                        SUCCEEDED(f->CreateBitmapFromSource(fr.Get(), WICBitmapCacheOnLoad, rot.Put())))
-                        bmp = rot;
-                }
-                std::wstring dir = util::Parent(src);
-                std::wstring name = util::StripExtension(util::FileName(src)) + suffix + L"." + outExt;
-                if (Exists(util::Join(dir, name))) name = util::UniqueName(dir, name, false);
-                std::wstring out = util::Join(dir, name), err;
-                if (Save(f.Get(), bmp.Get(), out, outExt, err)) r->created.push_back({src, out});
-                else r->failures.push_back({src, err});
-            }
-        }
-        const wchar_t* what = op == ImgOp::Shrink1920 || op == ImgOp::Half ? L"크기를 줄인" : op == ImgOp::ToJpg ? L"JPG로 바꾼"
-                            : op == ImgOp::ToPng ? L"PNG로 바꾼" : L"돌린";
-        r->done = std::wstring(what) + L" 그림 " + std::to_wstring(r->created.size()) + L"개를 새로 만듦 (원본은 그대로)";
-        if (r->skipped) r->done += L" · 이미 작은 " + std::to_wstring(r->skipped) + L"개는 건너뜀";
+        OpResult* r = RunImageOp(op, files);
         CoUninitialize();
         if (!PostMessageW(notify, WM_APP_QM_DONE, 0, (LPARAM)r)) delete r;
     }).detach();

@@ -26,6 +26,8 @@ struct OpResult {
     bool aborted = false;
 };
 
+// 지금 스레드에서 바로 실행 (COM 초기화된 스레드, 자동 시험용) — 돌려받은 것은 delete
+OpResult* RunImageOp(ImgOp op, const std::vector<std::wstring>& files);
 // 작업 스레드에서 실행하고 끝나면 notify 창에 WM_APP_QM_DONE (lParam = new OpResult)
 void StartImageOp(HWND notify, ImgOp op, std::vector<std::wstring> files);
 void StartUnzip(HWND notify, std::vector<std::wstring> zips, bool intoFolder);

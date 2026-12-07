@@ -28,6 +28,7 @@ struct Settings {
     UINT hotkeyMods = MOD_CONTROL | MOD_ALT;
     UINT hotkeyVk = 'E';
     bool trayTipShown = false;
+    int tipVersion = 0;               // 새 기능 안내를 어디까지 보여 줬는지
     // 즐겨찾기 폴더 (내 PC 첫 화면 맨 위, 주소 줄 '내 PC' 목록에 표시)
     std::vector<std::wstring> favorites;
     bool IsFavorite(const std::wstring& path) const;

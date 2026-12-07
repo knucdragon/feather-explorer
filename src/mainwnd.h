@@ -36,6 +36,7 @@ public:
     void QuickViewClosed() override;
     void QuickViewMenu(POINT screenPt) override;
     void QuickViewOpen(const std::wstring& path) override;
+    bool QuickViewDockRect(RECT& screen) override;
 
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
@@ -79,7 +80,12 @@ private:
     void ToggleDual();
     void SwitchPane();
     void MakeShortcuts(const std::vector<std::wstring>& files, const std::wstring& dir);
-    void Toast(const wchar_t* emoji, const std::wstring& text);   // 상태 줄에 잠깐 띄우는 알림
+    // 상태 줄에 잠깐 띄우는 알림. undoable이면 알림을 눌러 바로 되돌림
+    void Toast(const wchar_t* emoji, const std::wstring& text, bool undoable = false, UINT ms = 4500);
+    void ShowNewFeatureTip();
+    // 상태 줄 단추: 0 미리보기 1 퀵메뉴 2 되돌리기 3 즐겨찾기
+    D2D1_RECT_F StatusBtnRect(int i) const;
+    std::wstring StatusBtnHint(int i);
     // 되돌리기 (Ctrl+Z): 이름 바꾸기·새 폴더·복사·이동·휴지통으로 보내기
     struct UndoAction {
         enum class Kind { Rename, NewFolder, Copy, Move, Recycle, Create } kind = Kind::Rename;   // Create: 퀵메뉴로 새로 만든 파일
@@ -93,7 +99,7 @@ private:
     // 미리보기 (Space)·퀵메뉴 (미리보기 중 Shift)
     void ToggleQuickView();
     void UpdateQuickView();                  // 목록 포커스가 바뀌면 따라감
-    void ShowQuickMenu(POINT screenPt, std::vector<std::wstring> paths = {});
+    void ShowQuickMenu(POINT screenPt, std::vector<std::wstring> paths = {}, bool above = false);
     std::vector<ui::MenuItem> QuickMenuItems(const std::vector<std::wstring>& paths);
     void OnQuickMenuDone(qm::OpResult* r);
     void ReleasePreviewOf(const std::vector<std::wstring>& paths);   // 미리보기가 그 파일을 잡고 있으면 닫아 놓아줌
@@ -124,6 +130,10 @@ private:
     std::wstring toastText_;
     const wchar_t* toastEmoji_ = L"";
     ULONGLONG toastAt_ = 0;
+    UINT toastMs_ = 4500;
+    bool toastUndo_ = false, hoverToast_ = false;
+    D2D1_RECT_F toastRect_{};
+    int hoverStatus_ = -1;
     std::vector<UndoAction> undo_;
     bool shotMode_ = false;
     std::unique_ptr<qv::QuickView> qv_;   // 화면 그림 만들 때는 설정을 저장하지 않음

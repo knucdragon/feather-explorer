@@ -534,7 +534,7 @@ void D2DWindow::Emoji(const wchar_t* code, const D2D1_RECT_F& r, float alpha) {
 }
 
 // ── 창 그림 저장 ──
-bool CaptureWindowPng(HWND hwnd, const std::wstring& path) {
+bool CaptureWindowPng(HWND hwnd, const std::wstring& path, bool fromScreen) {
     if (!hwnd || !WIC()) return false;
     RECT wr{}, fr{};
     GetWindowRect(hwnd, &wr);
@@ -545,7 +545,7 @@ bool CaptureWindowPng(HWND hwnd, const std::wstring& path) {
     HDC mem = CreateCompatibleDC(screen);
     HBITMAP bmp = CreateCompatibleBitmap(screen, W, H);
     HGDIOBJ old = SelectObject(mem, bmp);
-    if (!PrintWindow(hwnd, mem, 2 /*PW_RENDERFULLCONTENT*/)) BitBlt(mem, 0, 0, W, H, screen, wr.left, wr.top, SRCCOPY);
+    if (fromScreen || !PrintWindow(hwnd, mem, 2 /*PW_RENDERFULLCONTENT*/)) BitBlt(mem, 0, 0, W, H, screen, wr.left, wr.top, SRCCOPY);
     SelectObject(mem, old);
     // 보이지 않는 창 틀(크기 조절 테두리)은 잘라냄
     int cx = fr.left - wr.left, cy = fr.top - wr.top, cw = fr.right - fr.left, ch = fr.bottom - fr.top;
