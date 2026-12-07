@@ -24,6 +24,7 @@
 | 복사·잘라내기·붙여넣기 | Ctrl+C / Ctrl+X / Ctrl+V |
 | 경로 복사 | Ctrl+Shift+C |
 | 반대편 창으로 복사 / 이동 | F7 / F8 |
+| 폴더 골라 복사 / 이동 | Ctrl+Shift+F7 / Ctrl+Shift+F8 |
 | 새 폴더 | Ctrl+Shift+N |
 | 전체 선택 / 선택 반전 | Ctrl+A / Ctrl+Shift+I |
 | 하나 선택하고 다음 줄로 | Space (Ctrl+Space는 이동 없이 선택) |

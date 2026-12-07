@@ -48,6 +48,7 @@ private:
     void OpenEntry(Pane& p, int index, bool newTab);
     void StartJob(ops::Kind kind, std::vector<std::wstring> sources, const std::wstring& dest, bool fromCut = false);
     void CopyMoveToOther(bool move);
+    void CopyMoveToFolder(bool move);
     void DeleteSelected(bool permanent);
     void NewFolder();
     void ClipboardPut(bool cut);

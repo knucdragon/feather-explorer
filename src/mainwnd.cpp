@@ -235,6 +235,8 @@ bool MainWindow::ListKey(FileList* l, UINT vk, bool ctrl, bool shift, bool alt) 
     if (ctrl && !shift && vk == 'A') { L.SelectAll(true); return true; }
     if (ctrl && shift && vk == 'N') { NewFolder(); return true; }
     if (none && vk == VK_F7) { CopyMoveToOther(false); return true; }
+    if (ctrl && shift && vk == VK_F7) { CopyMoveToFolder(false); return true; }
+    if (ctrl && shift && vk == VK_F8) { CopyMoveToFolder(true); return true; }
     if (none && vk == VK_F8) { CopyMoveToOther(true); return true; }
     if (alt && vk == VK_RETURN) { auto v = SelectedPaths(p); if (!v.empty()) shell::ShowProperties(hwnd_, v); return true; }
     // 보기
@@ -264,6 +266,8 @@ void MainWindow::ListContextMenu(FileList* l, POINT pt, bool onItem, bool extend
         case shell::Ctx::Delete: DeleteSelected(GetKeyState(VK_SHIFT) < 0); break;
         case shell::Ctx::Cut: ClipboardPut(true); break;
         case shell::Ctx::Copy: ClipboardPut(false); break;
+        case shell::Ctx::CopyTo: CopyMoveToFolder(false); break;
+        case shell::Ctx::MoveTo: CopyMoveToFolder(true); break;
         default: break;
         }
     } else if (!IsDrivesPath(t->path)) {
@@ -346,6 +350,17 @@ void MainWindow::CopyMoveToOther(bool move) {
         std::wstring body = std::to_wstring(paths.size()) + L"개 항목을\n" + dest + L"\n(으)로 옮깁니다.";
         if (!ui::Confirm(hwnd_, L"반대편 창으로 옮길까요?", body, L"옮기기", false)) return;
     }
+    StartJob(move ? ops::Kind::Move : ops::Kind::Copy, paths, dest);
+}
+
+void MainWindow::CopyMoveToFolder(bool move) {
+    Pane& src = Active();
+    if (IsDrivesPath(src.Path())) return;
+    auto paths = SelectedPaths(src);
+    if (paths.empty()) return;
+    std::wstring initial = Cfg().dual && !IsDrivesPath(Other().Path()) ? Other().Path() : src.Path();
+    std::wstring dest = shell::PickFolder(hwnd_, move ? L"옮길 폴더 고르기" : L"복사할 폴더 고르기", initial);
+    if (dest.empty()) return;
     StartJob(move ? ops::Kind::Move : ops::Kind::Copy, paths, dest);
 }
 
@@ -479,6 +494,8 @@ void MainWindow::ShowAppMenu(POINT pt) {
     auto chk = [](bool b) { return (UINT)(b ? MF_CHECKED : 0); };
     AppendMenuW(m, MF_STRING, 1, L"새 탭\tCtrl+T");
     AppendMenuW(m, MF_STRING, 2, L"새 폴더\tCtrl+Shift+N");
+    AppendMenuW(m, MF_STRING, 3, L"폴더로 복사…\tCtrl+Shift+F7");
+    AppendMenuW(m, MF_STRING, 4, L"폴더로 이동…\tCtrl+Shift+F8");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | chk(t && t->viewMode == 0), 10, L"여러 열 목록\tCtrl+Shift+5");
     AppendMenuW(m, MF_STRING | chk(t && t->viewMode == 1), 11, L"자세히\tCtrl+Shift+6");
@@ -499,6 +516,8 @@ void MainWindow::ShowAppMenu(POINT pt) {
     switch (cmd) {
     case 1: Active().NewTab(Active().Path()); break;
     case 2: NewFolder(); break;
+    case 3: CopyMoveToFolder(false); break;
+    case 4: CopyMoveToFolder(true); break;
     case 10: SetView(0); break;
     case 11: SetView(1); break;
     case 12: ToggleHidden(); break;

@@ -41,11 +41,14 @@ void ShowProperties(HWND owner, const std::vector<std::wstring>& paths);
 std::wstring ResolveLinkToFolder(const std::wstring& lnkPath); // 폴더를 가리키는 바로가기면 그 경로
 
 // ── 우클릭 메뉴 ──
-enum class Ctx { None, Handled, Open, OpenNewTab, Rename, Delete, Cut, Copy, Paste, Properties, NewFolder };
+enum class Ctx { None, Handled, Open, OpenNewTab, Rename, Delete, Cut, Copy, Paste, Properties, NewFolder, CopyTo, MoveTo };
 Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT screenPt, bool extended, bool singleFolder);
 Ctx BackgroundMenu(HWND owner, const std::wstring& folder, POINT screenPt, bool extended);
 // 메뉴가 떠 있는 동안 하위 메뉴 그리기 메시지 전달 (처리했으면 true)
 bool HandleMenuMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT* result);
+
+// 폴더 고르기 창 (취소하면 빈 문자열)
+std::wstring PickFolder(HWND owner, const std::wstring& title, const std::wstring& initial);
 
 // ── 데이터 객체·클립보드 ──
 Com<IDataObject> DataObjectFor(HWND owner, const std::vector<std::wstring>& paths);

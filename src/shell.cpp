@@ -175,13 +175,15 @@ static std::wstring VerbOf(IContextMenu* cm, UINT cmd) {
 }
 
 constexpr UINT kFirst = 100, kLast = 0x7FFF;
-constexpr UINT kOurNewTab = 1;
+constexpr UINT kOurNewTab = 1, kOurCopyTo = 2, kOurMoveTo = 3;
 
 static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool singleFolder, bool background, const std::wstring& folder) {
     HMENU menu = CreatePopupMenu();
     UINT flags = CMF_NORMAL | CMF_CANRENAME | (extended ? CMF_EXTENDEDVERBS : 0);
-    if (!background && singleFolder) {
-        AppendMenuW(menu, MF_STRING, kOurNewTab, L"새 탭으로 열기");
+    if (!background) {
+        if (singleFolder) AppendMenuW(menu, MF_STRING, kOurNewTab, L"새 탭으로 열기");
+        AppendMenuW(menu, MF_STRING, kOurCopyTo, L"폴더로 복사…");
+        AppendMenuW(menu, MF_STRING, kOurMoveTo, L"폴더로 이동…");
         AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     UINT pos = GetMenuItemCount(menu);
@@ -194,6 +196,8 @@ static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool s
     g_cm3 = nullptr; g_cm2 = nullptr;
     Ctx result = Ctx::None;
     if (cmd == kOurNewTab) result = Ctx::OpenNewTab;
+    else if (cmd == kOurCopyTo) result = Ctx::CopyTo;
+    else if (cmd == kOurMoveTo) result = Ctx::MoveTo;
     else if (cmd >= kFirst) {
         std::wstring verb = VerbOf(cm, cmd - kFirst);
         if (verb == L"rename") result = Ctx::Rename;
@@ -264,6 +268,27 @@ bool InvokeFolderVerb(HWND owner, const std::wstring& folder, const char* verb) 
     HRESULT hr = cm->InvokeCommand(&ici);
     DestroyMenu(menu);
     return SUCCEEDED(hr);
+}
+
+std::wstring PickFolder(HWND owner, const std::wstring& title, const std::wstring& initial) {
+    Com<IFileOpenDialog> dlg;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileOpenDialog, dlg.PutVoid()))) return L"";
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    dlg->SetTitle(title.c_str());
+    dlg->SetOkButtonLabel(L"이 폴더 선택");
+    if (!initial.empty()) {
+        Com<IShellItem> init;
+        if (SUCCEEDED(SHCreateItemFromParsingName(initial.c_str(), nullptr, IID_IShellItem, init.PutVoid()))) dlg->SetFolder(init.Get());
+    }
+    if (FAILED(dlg->Show(owner))) return L"";
+    Com<IShellItem> res;
+    if (FAILED(dlg->GetResult(res.Put()))) return L"";
+    PWSTR p = nullptr;
+    std::wstring out;
+    if (SUCCEEDED(res->GetDisplayName(SIGDN_FILESYSPATH, &p))) { out = p; CoTaskMemFree(p); }
+    return out;
 }
 
 // ── 데이터 객체·클립보드 ──
