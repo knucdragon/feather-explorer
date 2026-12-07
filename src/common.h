@@ -84,4 +84,8 @@ enum : UINT {
     WM_APP_NAVIGATE,         // 경로 이동 요청 (lParam = new std::wstring)
     WM_APP_FOCUSLIST,
     WM_APP_ENDEDIT,          // 입력 상자 초점 잃음 → 편집 끝내기 (늦춰서 처리)
+    WM_APP_QV_LOADED,        // 미리보기 내용 읽기 끝 (wParam=generation, lParam=new qv::Loaded)
+    WM_APP_QV_PDF,           // PDF 정보·쪽 그림 (lParam=new qv::PdfMsg)
+    WM_APP_QV_HANDLER,       // 미리보기 처리기 결과 (wParam=generation, lParam=HRESULT)
+    WM_APP_QM_DONE,          // 퀵메뉴 작업 끝 (lParam=new qm::OpResult)
 };

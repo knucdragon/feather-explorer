@@ -45,10 +45,10 @@ void ShowProperties(HWND owner, const std::vector<std::wstring>& paths);
 std::wstring ResolveLinkToFolder(const std::wstring& lnkPath); // 폴더를 가리키는 바로가기면 그 경로
 
 // ── 우클릭 메뉴 ──
-enum class Ctx { None, Handled, Open, OpenNewTab, Rename, Delete, Cut, Copy, Paste, Properties, NewFolder, CopyTo, MoveTo, Favorite };
+enum class Ctx { None, Handled, Open, OpenNewTab, Rename, Delete, Cut, Copy, Paste, Properties, NewFolder, CopyTo, MoveTo, Favorite, QuickMenu };
 // favText: 비어 있지 않으면 맨 위에 즐겨찾기 항목('즐겨찾기에 추가' 또는 '즐겨찾기에서 빼기')을 넣음
 Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT screenPt, bool extended, bool singleFolder,
-             const std::wstring& favText = L"");
+             const std::wstring& favText = L"", bool quickMenu = false);
 Ctx BackgroundMenu(HWND owner, const std::wstring& folder, POINT screenPt, bool extended, const std::wstring& favText = L"");
 // 메뉴가 떠 있는 동안 하위 메뉴 그리기 메시지 전달 (처리했으면 true)
 bool HandleMenuMessage(UINT msg, WPARAM wp, LPARAM lp, LRESULT* result);

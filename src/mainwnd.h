@@ -2,8 +2,10 @@
 #pragma once
 #include "pane.h"
 #include "opsui.h"
+#include "quickview.h"
+#include "quickmenu.h"
 
-class MainWindow : public gfx::D2DWindow, public PaneHost {
+class MainWindow : public gfx::D2DWindow, public PaneHost, public qv::QuickViewHost {
 public:
     MainWindow();
     ~MainWindow() override;
@@ -29,6 +31,11 @@ public:
     void ListRename(FileList*, const std::wstring& fromPath, const std::wstring& newName) override;
     void ListDrop(FileList*, const std::vector<std::wstring>& files, const std::wstring& targetDir, DWORD effect) override;
     bool ListIsActive(FileList* l) override;
+    void ListShiftTap(FileList* l) override;
+    // QuickViewHost (미리보기)
+    void QuickViewClosed() override;
+    void QuickViewMenu(POINT screenPt) override;
+    void QuickViewOpen(const std::wstring& path) override;
 
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
@@ -75,7 +82,7 @@ private:
     void Toast(const wchar_t* emoji, const std::wstring& text);   // 상태 줄에 잠깐 띄우는 알림
     // 되돌리기 (Ctrl+Z): 이름 바꾸기·새 폴더·복사·이동·휴지통으로 보내기
     struct UndoAction {
-        enum class Kind { Rename, NewFolder, Copy, Move, Recycle } kind = Kind::Rename;
+        enum class Kind { Rename, NewFolder, Copy, Move, Recycle, Create } kind = Kind::Rename;   // Create: 퀵메뉴로 새로 만든 파일
         std::vector<std::pair<std::wstring, std::wstring>> items;   // 이름: {원래, 바뀐} / 새 폴더·휴지통: {경로, ""} / 복사·이동: {원본, 대상}
         FILETIME when{};
         std::wstring Label() const;
@@ -83,6 +90,13 @@ private:
     void PushUndo(UndoAction a);
     void Undo();
     void SelectAfterReload(const std::vector<std::wstring>& paths);   // 경로들이 보이는 창에서 다시 읽은 뒤 선택
+    // 미리보기 (Space)·퀵메뉴 (미리보기 중 Shift)
+    void ToggleQuickView();
+    void UpdateQuickView();                  // 목록 포커스가 바뀌면 따라감
+    void ShowQuickMenu(POINT screenPt, std::vector<std::wstring> paths = {});
+    std::vector<ui::MenuItem> QuickMenuItems(const std::vector<std::wstring>& paths);
+    void OnQuickMenuDone(qm::OpResult* r);
+    void ReleasePreviewOf(const std::vector<std::wstring>& paths);   // 미리보기가 그 파일을 잡고 있으면 닫아 놓아줌
     // 즐겨찾기 (Ctrl+D)
     void ToggleFavorite(const std::wstring& path);
     void RemoveFavorites(const std::vector<std::wstring>& paths);
@@ -111,7 +125,8 @@ private:
     const wchar_t* toastEmoji_ = L"";
     ULONGLONG toastAt_ = 0;
     std::vector<UndoAction> undo_;
-    bool shotMode_ = false;   // 화면 그림 만들 때는 설정을 저장하지 않음
+    bool shotMode_ = false;
+    std::unique_ptr<qv::QuickView> qv_;   // 화면 그림 만들 때는 설정을 저장하지 않음
     UINT taskbarCreated_ = 0;
     Com<IDWriteTextFormat> fStatus_, fStatusB_;
     HWND ipc_ = nullptr;

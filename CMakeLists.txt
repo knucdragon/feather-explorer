@@ -26,13 +26,18 @@ set(CORE_SOURCES src/util.cpp src/fileops.cpp)
 set(APP_SOURCES
   src/main.cpp src/gfx.cpp src/settings.cpp src/model.cpp src/shell.cpp
   src/filelist.cpp src/pane.cpp src/ui.cpp src/opsui.cpp src/mainwnd.cpp src/integration.cpp
+  src/quickview.cpp src/quickmenu.cpp
   res/app.rc)
 
-set(WIN_LIBS d2d1 dwrite windowscodecs ole32 oleaut32 shell32 shlwapi comctl32 uuid user32 gdi32 advapi32 dwmapi uxtheme)
+set(WIN_LIBS d2d1 dwrite windowscodecs ole32 oleaut32 shell32 shlwapi comctl32 uuid user32 gdi32 advapi32 dwmapi uxtheme
+  mfplat mfplay mfuuid propsys shcore)
 
 add_executable(FeatherExplorer WIN32 ${APP_SOURCES} ${CORE_SOURCES})
 target_link_libraries(FeatherExplorer PRIVATE ${WIN_LIBS})
 if(MSVC)
+  # 미리보기의 PDF: 윈도 내장 PDF 엔진(C++/WinRT)
+  target_link_libraries(FeatherExplorer PRIVATE windowsapp)
+  target_compile_options(FeatherExplorer PRIVATE /bigobj)
   target_link_options(FeatherExplorer PRIVATE /MANIFEST:NO)
 else()
   target_link_options(FeatherExplorer PRIVATE -municode -static -static-libgcc -static-libstdc++)

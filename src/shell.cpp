@@ -188,10 +188,10 @@ static std::wstring VerbOf(IContextMenu* cm, UINT cmd) {
 }
 
 constexpr UINT kFirst = 100, kLast = 0x7FFF;
-constexpr UINT kOurNewTab = 1, kOurCopyTo = 2, kOurMoveTo = 3, kOurFavorite = 4;
+constexpr UINT kOurNewTab = 1, kOurCopyTo = 2, kOurMoveTo = 3, kOurFavorite = 4, kOurQuick = 5;
 
 static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool singleFolder, bool background, const std::wstring& folder,
-                   const std::wstring& favText) {
+                   const std::wstring& favText, bool quick = false) {
     HMENU menu = CreatePopupMenu();
     UINT flags = CMF_NORMAL | CMF_CANRENAME | (extended ? CMF_EXTENDEDVERBS : 0);
     if (!favText.empty()) {
@@ -199,6 +199,7 @@ static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool s
         if (background) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     }
     if (!background) {
+        if (quick) AppendMenuW(menu, MF_STRING, kOurQuick, L"⚡ 퀵메뉴…");
         if (singleFolder) AppendMenuW(menu, MF_STRING, kOurNewTab, L"새 탭으로 열기");
         AppendMenuW(menu, MF_STRING, kOurCopyTo, L"폴더로 복사…");
         AppendMenuW(menu, MF_STRING, kOurMoveTo, L"폴더로 이동…");
@@ -215,6 +216,7 @@ static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool s
     Ctx result = Ctx::None;
     if (cmd == kOurNewTab) result = Ctx::OpenNewTab;
     else if (cmd == kOurFavorite) result = Ctx::Favorite;
+    else if (cmd == kOurQuick) result = Ctx::QuickMenu;
     else if (cmd == kOurCopyTo) result = Ctx::CopyTo;
     else if (cmd == kOurMoveTo) result = Ctx::MoveTo;
     else if (cmd >= kFirst) {
@@ -246,13 +248,14 @@ static Ctx RunMenu(HWND owner, IContextMenu* cm, POINT pt, bool extended, bool s
     return result;
 }
 
-Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT pt, bool extended, bool singleFolder, const std::wstring& favText) {
+Ctx ItemMenu(HWND owner, const std::vector<std::wstring>& paths, POINT pt, bool extended, bool singleFolder, const std::wstring& favText,
+             bool quickMenu) {
     Items it;
     if (!it.Init(paths)) return Ctx::None;
     Com<IContextMenu> cm;
     if (FAILED(it.parent->GetUIObjectOf(owner, (UINT)it.kids.size(), it.kids.data(), IID_IContextMenu, nullptr, cm.PutVoid())))
         return Ctx::None;
-    return RunMenu(owner, cm.Get(), pt, extended, singleFolder, false, util::Parent(paths[0]), favText);
+    return RunMenu(owner, cm.Get(), pt, extended, singleFolder, false, util::Parent(paths[0]), favText, quickMenu);
 }
 
 static Com<IShellFolder> FolderOf(const std::wstring& folder) {

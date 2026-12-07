@@ -108,6 +108,7 @@ void MainWindow::ApplyTheme() {
     ApplyFrame(hwnd_);
     for (auto& p : panes_) p->ThemeChanged();
     ops_.ThemeChanged();
+    if (qv_) qv_->ThemeChanged();
     RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
@@ -261,11 +262,11 @@ Pane* MainWindow::PaneOf(FileList* l) {
 }
 
 // ── PaneHost ──
-void MainWindow::PaneActivated(Pane* p) { if (p->Id() != active_) SetActive(p->Id()); }
-void MainWindow::PaneChanged(Pane* p) { if (p->Id() == active_) UpdateTitle(); Invalidate(); }
+void MainWindow::PaneActivated(Pane* p) { if (p->Id() != active_) { SetActive(p->Id()); UpdateQuickView(); } }
+void MainWindow::PaneChanged(Pane* p) { if (p->Id() == active_) { UpdateTitle(); UpdateQuickView(); } Invalidate(); }
 void MainWindow::ListActivated(FileList* l) { PaneActivated(PaneOf(l)); }
 bool MainWindow::ListIsActive(FileList* l) { return &Active().List() == l; }
-void MainWindow::ListSelectionChanged(FileList*) { Invalidate(); }
+void MainWindow::ListSelectionChanged(FileList* l) { if (&Active().List() == l) UpdateQuickView(); Invalidate(); }
 
 std::vector<std::wstring> MainWindow::SelectedPaths(Pane& p) {
     std::vector<std::wstring> v;
@@ -278,7 +279,10 @@ void MainWindow::OpenPath(Pane& p, const std::wstring& full, bool isDir, bool ne
     std::wstring target;
     if (isDir) target = full;
     else if (util::Lower(util::Extension(full)) == L"lnk") target = shell::ResolveLinkToFolder(full);
-    if (target.empty()) { if (!newTab) shell::Open(hwnd_, full); return; }
+    if (target.empty()) {
+        if (!newTab) { if (qv_ && qv_->IsOpen()) qv_->Close(); shell::Open(hwnd_, full); }
+        return;
+    }
     if (newTab) p.NewTab(target, false);
     else p.Navigate(target);
 }
@@ -312,6 +316,9 @@ bool MainWindow::ListKey(FileList* l, UINT vk, bool ctrl, bool shift, bool alt) 
     if (alt && vk == VK_UP) { p.Up(); return true; }
     if ((ctrl && vk == 'L') || (alt && vk == 'D') || (none && vk == VK_F4)) { p.Address().BeginEdit(); return true; }
     if ((none && vk == VK_F5) || (ctrl && vk == 'R')) { p.Refresh(true); return true; }
+    // 미리보기 (Space로 열고 닫기, Esc로 닫기), 미리보기 중 Shift는 퀵메뉴(ListShiftTap)
+    if (none && vk == VK_SPACE) { ToggleQuickView(); return true; }
+    if (none && vk == VK_ESCAPE && qv_ && qv_->IsOpen()) { qv_->Close(); return true; }
     // 빠른 거르기
     if ((ctrl && !shift && !alt && vk == 'F') || (none && vk == VK_F3)) { if (!IsDrivesPath(p.Path())) p.Address().BeginFilter(); return true; }
     if (none && vk == VK_ESCAPE && !p.Filter().empty()) { p.SetFilter(L""); Toast(L"1F50D", L"거르기를 그만둠"); return true; }
@@ -368,7 +375,9 @@ void MainWindow::ListContextMenu(FileList* l, POINT pt, bool onItem, bool extend
         bool anyDrive = false;
         for (int i : idx) if (t->items[i].isDrive && !t->items[i].place) anyDrive = true;
         std::wstring fav = singleFolder ? (Cfg().IsFavorite(first) ? L"⭐ 즐겨찾기에서 빼기" : L"⭐ 즐겨찾기에 추가") : L"";
-        shell::Ctx r = shell::ItemMenu(l->hwnd(), paths, pt, extended, singleFolder, fav);
+        bool quick = false;
+        if (!inPC) for (auto& f : paths) if (qm::IsImage(f) || qm::IsPdf(f) || qm::IsZip(f)) { quick = true; break; }
+        shell::Ctx r = shell::ItemMenu(l->hwnd(), paths, pt, extended, singleFolder, fav, quick);
         // 내 PC에서는 드라이브·자주 쓰는 폴더 자체를 지우거나 옮기지 않음 ('삭제'는 즐겨찾기에서 빼기로)
         if (inPC) {
             if (r == shell::Ctx::Delete) { RemoveFavorites(paths); return; }
@@ -377,6 +386,7 @@ void MainWindow::ListContextMenu(FileList* l, POINT pt, bool onItem, bool extend
         }
         switch (r) {
         case shell::Ctx::Favorite: ToggleFavorite(first); break;
+        case shell::Ctx::QuickMenu: ShowQuickMenu(pt, paths); break;
         case shell::Ctx::Open: OpenPath(p, first, firstIsDir, false); break;
         case shell::Ctx::OpenNewTab: OpenPath(p, first, firstIsDir, true); break;
         case shell::Ctx::Rename: if (p.ShowsPath(util::Parent(first))) l->BeginRenameName(util::FileName(first)); break;
@@ -422,6 +432,7 @@ void MainWindow::ListRename(FileList* l, const std::wstring& from, const std::ws
             return;
         }
     }
+    ReleasePreviewOf({from});
     if (!MoveFileExW(util::LongPath(from).c_str(), util::LongPath(to).c_str(), 0)) {
         ui::Info(hwnd_, L"이름을 바꾸지 못함", util::ErrorText(GetLastError()), true);
         return;
@@ -461,6 +472,7 @@ void MainWindow::StartJob(ops::Kind kind, std::vector<std::wstring> sources, con
     req.destDir = dest;
     std::wstring why = ops::Precheck(req);
     if (!why.empty()) { ui::Info(hwnd_, L"작업을 시작할 수 없음", why, true); return; }
+    if (kind != ops::Kind::Copy) ReleasePreviewOf(req.sources);
     std::vector<std::wstring> pasted = fromCut ? req.sources : std::vector<std::wstring>{};
     ops_.Start(std::move(req), [this, fromCut, pasted, recordUndo, after](const ops::Result& r, const ops::Request& q) {
         if (after) after();
@@ -685,6 +697,7 @@ std::wstring MainWindow::UndoAction::Label() const {
     case Kind::Copy: return std::to_wstring(items.size()) + L"개 복사";
     case Kind::Move: return std::to_wstring(items.size()) + L"개 옮기기";
     case Kind::Recycle: return std::to_wstring(items.size()) + L"개 휴지통으로 보내기";
+    case Kind::Create: return L"새 파일 " + std::to_wstring(items.size()) + L"개 만들기";
     }
     return L"";
 }
@@ -714,6 +727,7 @@ void MainWindow::Undo() {
         bool caseOnly = CompareStringOrdinal(from.c_str(), -1, to.c_str(), -1, TRUE) == CSTR_EQUAL;
         if (!exists(to)) { ui::Info(hwnd_, L"되돌릴 수 없음", L"'" + util::FileName(to) + L"'을(를) 찾을 수 없음. 그사이 옮기거나 지웠을 수 있음.", true, L"21A9"); return; }
         if (!caseOnly && exists(from)) { ui::Info(hwnd_, L"되돌릴 수 없음", L"'" + util::FileName(from) + L"'이(가) 이미 있어 원래 이름으로 바꿀 수 없음.", true, L"21A9"); return; }
+        ReleasePreviewOf({to});
         if (!MoveFileExW(util::LongPath(to).c_str(), util::LongPath(from).c_str(), 0)) {
             ui::Info(hwnd_, L"되돌리지 못함", util::ErrorText(GetLastError()), true, L"21A9");
             return;
@@ -736,20 +750,24 @@ void MainWindow::Undo() {
         Toast(L"21A9", L"'" + util::FileName(dir) + L"' 만들기를 되돌림");
         return;
     }
-    case UndoAction::Kind::Copy: {
+    case UndoAction::Kind::Copy:
+    case UndoAction::Kind::Create: {
         std::vector<std::wstring> targets;
         for (auto& it : a.items) if (exists(it.second)) targets.push_back(it.second);
         if (targets.empty()) { ui::Info(hwnd_, L"되돌릴 항목이 없음", L"복사한 항목이 이미 없음.", false, L"21A9"); return; }
         std::wstring what = targets.size() == 1 ? (L"'" + util::FileName(targets[0]) + L"'") : (std::to_wstring(targets.size()) + L"개 항목");
+        bool made = a.kind == UndoAction::Kind::Create;
+        std::wstring title = made ? L"새로 만든 것을 지울까요?" : L"복사를 되돌릴까요?";
+        std::wstring verb = made ? L"만든 " : L"복사한 ";
         std::wstring warn = ops::RecycleWarning(targets);
         if (!warn.empty()) {
-            if (!ui::Confirm(hwnd_, L"복사를 되돌릴까요?", L"복사한 " + what + L"을(를) 지움.\n" + warn + L"\n원본은 그대로 남음.", L"영구 삭제", true, L"21A9")) {
+            if (!ui::Confirm(hwnd_, title, verb + what + L"을(를) 지움.\n" + warn + L"\n원본은 그대로 남음.", L"영구 삭제", true, L"21A9")) {
                 undo_.push_back(std::move(a));
                 return;
             }
             StartJob(ops::Kind::Delete, targets, L"", false, false);
         } else {
-            if (!ui::Confirm(hwnd_, L"복사를 되돌릴까요?", L"복사한 " + what + L"을(를) 휴지통으로 보냄.\n원본은 그대로 남음.", L"휴지통으로 보내기", false, L"21A9")) {
+            if (!ui::Confirm(hwnd_, title, verb + what + L"을(를) 휴지통으로 보냄.\n원본은 그대로 남음.", L"휴지통으로 보내기", false, L"21A9")) {
                 undo_.push_back(std::move(a));
                 return;
             }
@@ -790,6 +808,153 @@ void MainWindow::Undo() {
         return;
     }
     }
+}
+
+// ── 미리보기·퀵메뉴 ──
+void MainWindow::ToggleQuickView() {
+    if (qv_ && qv_->IsOpen()) { qv_->Close(); return; }
+    Pane& p = Active();
+    TabState* t = p.Active();
+    if (!t || t->focus < 0 || t->focus >= (int)t->items.size()) { MessageBeep(MB_ICONWARNING); return; }
+    if (!qv_) qv_ = std::make_unique<qv::QuickView>(this);
+    qv_->Show(hwnd_, p.List().FullPath(t->focus), t->items[t->focus].isDir());
+}
+
+void MainWindow::UpdateQuickView() {
+    if (!qv_ || !qv_->IsOpen()) return;
+    Pane& p = Active();
+    TabState* t = p.Active();
+    if (!t || t->loading || t->focus < 0 || t->focus >= (int)t->items.size()) return;
+    std::wstring path = p.List().FullPath(t->focus);
+    if (!util::PathEquals(path, qv_->Path())) qv_->Show(hwnd_, path, t->items[t->focus].isDir());
+}
+
+void MainWindow::QuickViewClosed() { Invalidate(); }
+
+void MainWindow::ReleasePreviewOf(const std::vector<std::wstring>& paths) {
+    if (!qv_ || !qv_->IsOpen() || qv_->Path().empty()) return;
+    for (auto& p : paths)
+        if (util::IsSameOrInside(qv_->Path(), p)) { qv_->Close(true); return; }
+}
+void MainWindow::QuickViewMenu(POINT pt) { ShowQuickMenu(pt); }
+void MainWindow::QuickViewOpen(const std::wstring& path) {
+    DWORD a = GetFileAttributesW(util::LongPath(path).c_str());
+    if (qv_) qv_->Close();
+    if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) Active().Navigate(path);
+    else shell::Open(hwnd_, path);
+}
+
+void MainWindow::ListShiftTap(FileList* l) {
+    if (qv_ && qv_->IsOpen() && &Active().List() == l) ShowQuickMenu(qv_->MenuAnchor());
+}
+
+std::vector<ui::MenuItem> MainWindow::QuickMenuItems(const std::vector<std::wstring>& paths) {
+    std::vector<std::wstring> pdfs, imgs, zips;
+    for (auto& f : paths) {
+        if (qm::IsPdf(f)) pdfs.push_back(f);
+        else if (qm::IsImage(f)) imgs.push_back(f);
+        else if (qm::IsZip(f)) zips.push_back(f);
+    }
+    bool hasPdfApp = !qm::FeatherPdfExe().empty();
+    const wchar_t* needApp = hasPdfApp ? L"" : L"깃털 PDF 필요";
+    std::vector<ui::MenuItem> v;
+    auto add = [&](int id, const wchar_t* emoji, const std::wstring& text, const std::wstring& hint = L"", bool disabled = false) {
+        ui::MenuItem m; m.id = id; m.emoji = emoji; m.text = text; m.hint = hint; m.disabled = disabled; v.push_back(m);
+    };
+    v.push_back(ui::MenuItem::Head(paths.size() == 1 ? L"⚡ " + util::FileName(paths[0]) : L"⚡ 고른 " + std::to_wstring(paths.size()) + L"개"));
+    add(1, L"1F4C2", L"열기", L"Enter");
+    if (!pdfs.empty()) {
+        v.push_back(ui::MenuItem::Sep());
+        v.push_back(ui::MenuItem::Head(L"PDF · 깃털 PDF"));
+        add(10, L"1F4D5", L"깃털 PDF로 열어 고치기", needApp, !hasPdfApp);
+        add(11, L"1F4D1", pdfs.size() >= 2 ? L"PDF " + std::to_wstring(pdfs.size()) + L"개 합치기" : std::wstring(L"PDF 합치기 (2개 이상 고르기)"), needApp,
+            !hasPdfApp || pdfs.size() < 2);
+        add(12, L"1F5BC", L"쪽마다 그림(PNG)으로 바꾸기", needApp, !hasPdfApp);
+        add(13, L"1F5DC", L"PDF 용량 줄이기", needApp, !hasPdfApp);
+    }
+    if (!imgs.empty()) {
+        v.push_back(ui::MenuItem::Sep());
+        v.push_back(ui::MenuItem::Head(L"그림 · 원본은 그대로, 새 파일로 저장"));
+        add(20, L"1F4D5", L"그림으로 PDF 만들기", needApp, !hasPdfApp);
+        add(21, L"1F4CF", L"크기 줄이기 · 긴 쪽 1920px");
+        add(22, L"1F4CF", L"크기 줄이기 · 절반");
+        add(23, L"1F3A8", L"JPG로 바꾸기");
+        add(24, L"1F3A8", L"PNG로 바꾸기");
+        add(25, L"1F504", L"왼쪽으로 돌리기");
+        add(26, L"1F504", L"오른쪽으로 돌리기");
+    }
+    if (!zips.empty()) {
+        v.push_back(ui::MenuItem::Sep());
+        v.push_back(ui::MenuItem::Head(L"압축"));
+        add(30, L"1F4E6", L"여기에 풀기");
+        add(31, L"1F4C2", zips.size() == 1 ? L"'" + util::StripExtension(util::FileName(zips[0])) + L"' 폴더에 풀기" : std::wstring(L"파일마다 새 폴더에 풀기"));
+    }
+    v.push_back(ui::MenuItem::Sep());
+    add(40, L"1F4CB", L"경로 복사", L"Ctrl+Shift+C");
+    return v;
+}
+
+void MainWindow::ShowQuickMenu(POINT pt, std::vector<std::wstring> paths) {
+    if (paths.empty()) {
+        if (IsDrivesPath(Active().Path())) return;
+        for (int i : Active().List().TargetIndexes()) paths.push_back(Active().List().FullPath(i));
+    }
+    if (paths.empty()) return;
+    std::vector<std::wstring> pdfs, imgs, zips;
+    for (auto& f : paths) {
+        if (qm::IsPdf(f)) pdfs.push_back(f);
+        else if (qm::IsImage(f)) imgs.push_back(f);
+        else if (qm::IsZip(f)) zips.push_back(f);
+    }
+    std::vector<ui::MenuItem> v = QuickMenuItems(paths);
+    int cmd = ui::PopupMenu(hwnd_, pt, v);
+    switch (cmd) {
+    case 1:
+        if (qv_ && qv_->IsOpen()) qv_->Close();
+        for (size_t i = 0; i < paths.size() && i < 20; ++i) {
+            DWORD a = GetFileAttributesW(util::LongPath(paths[i]).c_str());
+            if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY)) { if (paths.size() == 1) Active().Navigate(paths[i]); }
+            else shell::Open(hwnd_, paths[i]);
+        }
+        break;
+    case 10: qm::RunFeatherPdf(hwnd_, L"", pdfs); break;
+    case 11: qm::RunFeatherPdf(hwnd_, L"merge", pdfs); break;
+    case 12: qm::RunFeatherPdf(hwnd_, L"toimage", pdfs); Toast(L"1F4D5", L"깃털 PDF가 그림으로 바꾸는 중 · 'PDF이름_그림' 폴더에 저장됨"); break;
+    case 13: qm::RunFeatherPdf(hwnd_, L"compress", pdfs); break;
+    case 20: qm::RunFeatherPdf(hwnd_, L"topdf", imgs); break;
+    case 21: qm::StartImageOp(hwnd_, qm::ImgOp::Shrink1920, imgs); Toast(L"1F4CF", L"그림 크기를 줄이는 중…"); break;
+    case 22: qm::StartImageOp(hwnd_, qm::ImgOp::Half, imgs); Toast(L"1F4CF", L"그림 크기를 줄이는 중…"); break;
+    case 23: qm::StartImageOp(hwnd_, qm::ImgOp::ToJpg, imgs); Toast(L"1F3A8", L"JPG로 바꾸는 중…"); break;
+    case 24: qm::StartImageOp(hwnd_, qm::ImgOp::ToPng, imgs); Toast(L"1F3A8", L"PNG로 바꾸는 중…"); break;
+    case 25: qm::StartImageOp(hwnd_, qm::ImgOp::RotateLeft, imgs); break;
+    case 26: qm::StartImageOp(hwnd_, qm::ImgOp::RotateRight, imgs); break;
+    case 30: qm::StartUnzip(hwnd_, zips, false); break;
+    case 31: qm::StartUnzip(hwnd_, zips, true); break;
+    case 40: {
+        std::wstring s;
+        for (size_t i = 0; i < paths.size(); ++i) { if (i) s += L"\r\n"; s += paths[i]; }
+        if (SetClipboardText(hwnd_, s)) Toast(L"1F4CB", paths.size() == 1 ? L"경로를 복사함" : std::to_wstring(paths.size()) + L"개 경로를 복사함");
+        break;
+    }
+    default: break;
+    }
+}
+
+void MainWindow::OnQuickMenuDone(qm::OpResult* rp) {
+    std::unique_ptr<qm::OpResult> r(rp);
+    std::vector<std::wstring> made;
+    for (auto& c : r->created) made.push_back(c.second);
+    if (!made.empty()) {
+        SelectAfterReload(made);
+        UndoAction a;
+        a.kind = UndoAction::Kind::Create;
+        a.items = r->created;
+        PushUndo(std::move(a));
+    }
+    if (!r->failures.empty()) ui::ShowFailures(hwnd_, L"일부 항목을 처리하지 못함", r->failures);
+    if (r->aborted) Toast(L"26D4", L"작업을 멈춤");
+    else if (!made.empty() || r->skipped || r->failures.empty()) Toast(L"2705", r->done + (made.empty() ? L"" : L" · Ctrl+Z로 되돌리기"));
+    Invalidate();
 }
 
 // ── 즐겨찾기 ──
@@ -984,7 +1149,11 @@ void MainWindow::ShowMain() {
 }
 
 void MainWindow::ToggleMain() {
-    if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && GetForegroundWindow() == hwnd_) { SaveState(); ShowWindow(hwnd_, SW_HIDE); }
+    if (IsWindowVisible(hwnd_) && !IsIconic(hwnd_) && GetForegroundWindow() == hwnd_) {
+        if (qv_) qv_->Close();
+        SaveState();
+        ShowWindow(hwnd_, SW_HIDE);
+    }
     else ShowMain();
 }
 
@@ -1044,6 +1213,7 @@ void MainWindow::Quit(bool force) {
     }
     quitting_ = true;
     SaveState();
+    qv_.reset();
     RemoveTray();
     UnregisterHotKey(hwnd_, 1);
     DestroyWindow(hwnd_);
@@ -1230,9 +1400,11 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_OPS_CALL: ops_.OnCall(lp); return 0;
     case WM_APP_OPS_DONE: ops_.OnDone(lp); Invalidate(); return 0;
+    case WM_APP_QM_DONE: OnQuickMenuDone(reinterpret_cast<qm::OpResult*>(lp)); return 0;
     case WM_CLOSE:
         if (quitting_) break;
         if (!trayAdded_) { Quit(); return 0; } // 트레이가 없으면 숨기지 않고 끝냄 (다시 열 방법이 없으므로)
+        if (qv_) qv_->Close();
         SaveState();
         ShowWindow(hwnd_, SW_HIDE);
         if (!Cfg().trayTipShown) {
@@ -1266,6 +1438,48 @@ static void WriteSample(const std::wstring& path, size_t size) {
     CloseHandle(h);
 }
 
+// 화면 확인용 견본 그림 (하늘·해·산) — 24비트 BMP를 직접 씀
+static void WriteSampleBmp(const std::wstring& path, int W, int H) {
+    int stride = (W * 3 + 3) & ~3;
+    std::vector<BYTE> px((size_t)stride * H);
+    for (int y = 0; y < H; ++y) {
+        int fy = H - 1 - y;   // 아래부터 저장
+        for (int x = 0; x < W; ++x) {
+            double t = (double)y / H;
+            int r = (int)(120 + 110 * t), g = (int)(170 + 60 * t), b = (int)(240 - 20 * t);
+            double dx = x - W * 0.72, dy = y - H * 0.30;
+            if (dx * dx + dy * dy < (H * 0.11) * (H * 0.11)) { r = 255; g = 214; b = 102; }
+            double m1 = H * (0.62 + 0.10 * std::sin(x * 0.006)), m2 = H * (0.74 + 0.06 * std::sin(x * 0.011 + 1.3));
+            if (y > m1) { r = 74; g = 140; b = 110; }
+            if (y > m2) { r = 49; g = 110; b = 84; }
+            BYTE* p = &px[(size_t)fy * stride + x * 3];
+            p[0] = (BYTE)b; p[1] = (BYTE)g; p[2] = (BYTE)r;
+        }
+    }
+    BITMAPFILEHEADER fh{};
+    BITMAPINFOHEADER ih{};
+    ih.biSize = sizeof(ih); ih.biWidth = W; ih.biHeight = H; ih.biPlanes = 1; ih.biBitCount = 24; ih.biSizeImage = (DWORD)px.size();
+    fh.bfType = 0x4D42; fh.bfOffBits = sizeof(fh) + sizeof(ih); fh.bfSize = fh.bfOffBits + (DWORD)px.size();
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(h, &fh, sizeof(fh), &w, nullptr);
+    WriteFile(h, &ih, sizeof(ih), &w, nullptr);
+    WriteFile(h, px.data(), (DWORD)px.size(), &w, nullptr);
+    CloseHandle(h);
+}
+
+static void WriteUtf8(const std::wstring& path, const std::wstring& text) {
+    int n = WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), nullptr, 0, nullptr, nullptr);
+    std::string s(n, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.c_str(), (int)text.size(), s.data(), n, nullptr, nullptr);
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD w = 0;
+    WriteFile(h, s.data(), (DWORD)s.size(), &w, nullptr);
+    CloseHandle(h);
+}
+
 void MainWindow::RunShots(const std::wstring& dir) {
     shotMode_ = true;
     CreateDirectoryW(dir.c_str(), nullptr);
@@ -1278,6 +1492,11 @@ void MainWindow::RunShots(const std::wstring& dir) {
         {L"사업계획서_최종.hwpx", 482113}, {L"회의록 12월.docx", 38212}, {L"예산표.xlsx", 21877}, {L"발표자료.pptx", 2412033},
         {L"깃털이.png", 182230}, {L"읽어 보기.txt", 1290}, {L"설치 파일.msi", 4120331}, {L"계약서 스캔.pdf", 902331}};
     for (auto& f : files) WriteSample(util::Join(root, f.n), f.s);
+    WriteSampleBmp(util::Join(root, L"깃털이 풍경.bmp"), 1200, 760);
+    WriteUtf8(util::Join(root, L"설정.json"),
+              L"{\n  \"이름\": \"깃털 탐색기\",\n  \"버전\": \"0.3\",\n  \"미리보기\": {\n    \"단축키\": \"Space\",\n"
+              L"    \"퀵메뉴\": \"Shift\",\n    \"지원\": [\"그림\", \"PDF\", \"한글\", \"동영상\", \"ZIP\"]\n  },\n"
+              L"  \"가볍게\": true,\n  \"빠르게\": true\n}\n");
     std::wstring pics = util::Join(root, L"사진");
     for (int i = 1; i <= 14; ++i) WriteSample(util::Join(pics, L"IMG_20261" + std::to_wstring(100 + i) + L".jpg"), 1800000 + i * 33331);
 
@@ -1373,5 +1592,36 @@ void MainWindow::RunShots(const std::wstring& dir) {
     SetFocus(panes_[0]->List().hwnd());
     Pump(300);
     CaptureWindowPng(hwnd_, util::Join(dir, L"9-mypc-light.png"));
+
+    // 미리보기 (Space): 그림 → 코드(어두운 테마) → 퀵메뉴
+    auto focusName = [&](const wchar_t* n) {
+        TabState* t = panes_[0]->Active();
+        if (!t) return;
+        for (auto& e : t->items) e.selected = false;
+        for (int i = 0; i < (int)t->items.size(); ++i)
+            if (t->items[i].name == n) { t->focus = t->anchor = i; t->items[i].selected = true; }
+        panes_[0]->List().OnItemsChanged();
+    };
+    panes_[0]->ActivateTab(0);
+    SetActive(0);
+    Pump(600);
+    focusName(L"깃털이 풍경.bmp");
+    ToggleQuickView();
+    Pump(1500);
+    if (qv_ && qv_->hwnd()) CaptureWindowPng(qv_->hwnd(), util::Join(dir, L"10-quickview-image.png"));
+    Cfg().theme = 2;
+    ApplyTheme();
+    focusName(L"설정.json");
+    UpdateQuickView();
+    Pump(1000);
+    if (qv_ && qv_->hwnd()) CaptureWindowPng(qv_->hwnd(), util::Join(dir, L"11-quickview-code-dark.png"));
+    Cfg().theme = 1;
+    ApplyTheme();
+    focusName(L"깃털이 풍경.bmp");
+    UpdateQuickView();
+    Pump(800);
+    if (qv_ && qv_->hwnd())
+        ui::ShotMenu(hwnd_, qv_->MenuAnchor(), QuickMenuItems({util::Join(root, L"깃털이 풍경.bmp")}), false, util::Join(dir, L"12-quickmenu.png"));
+    if (qv_) qv_->Close();
     Cfg().theme = 0;
 }

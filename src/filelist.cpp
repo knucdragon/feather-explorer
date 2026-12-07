@@ -479,12 +479,13 @@ void FileList::OnKeyDown(UINT vk) {
         typeBuf_.clear();
         return;
     }
-    if (vk == VK_SPACE && !alt) {
-        if (!typeBuf_.empty() && GetTickCount64() - typeTime_ < 1000) return; // 이름 입력 중 공백
+    if (vk == VK_SPACE && !alt && !typeBuf_.empty() && GetTickCount64() - typeTime_ < 1000) return; // 이름 입력 중 공백
+    // 하나 선택: Insert는 선택하고 다음 줄로, Ctrl+Space는 그 자리에서 (Space는 미리보기)
+    if ((vk == VK_INSERT && !alt && !ctrl && !shift) || (vk == VK_SPACE && ctrl && !alt)) {
         if (n == 0) return;
         tab_->items[f].selected = !tab_->items[f].selected;
         tab_->anchor = f;
-        if (!ctrl && f < n - 1) tab_->focus = f + 1;
+        if (vk == VK_INSERT && f < n - 1) tab_->focus = f + 1;
         EnsureVisible(tab_->focus);
         Changed();
         return;
@@ -735,7 +736,13 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETDLGCODE: return DLGC_WANTALLKEYS | DLGC_WANTCHARS | DLGC_WANTARROWS | DLGC_WANTTAB;
     case WM_SETFOCUS: focused_ = true; host_->ListActivated(this); Invalidate(); return 0;
     case WM_KILLFOCUS: focused_ = false; Invalidate(); return 0;
+    case WM_KEYUP:
+        // Shift만 눌렀다 뗐는지 (다른 키·클릭과 섞이면 아님)
+        if (wp == VK_SHIFT && shiftTap_) { shiftTap_ = false; host_->ListShiftTap(this); return 0; }
+        break;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
+        if (wp == VK_SHIFT) { if (!(lp & 0x40000000)) shiftTap_ = true; return 0; }
+        shiftTap_ = false;
         if (msg == WM_SYSKEYDOWN && (wp == VK_F4 || (wp != VK_LEFT && wp != VK_RIGHT && wp != VK_UP && wp != VK_DOWN &&
             wp != VK_RETURN && !(wp >= VK_F1 && wp <= VK_F12) && wp != VK_OEM_3 && !(wp >= '0' && wp <= '9') &&
             !(wp >= 'A' && wp <= 'Z'))))
@@ -783,7 +790,7 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
             }
         }
         break;
-    case WM_LBUTTONDOWN: OnLButtonDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp, false); return 0;
+    case WM_LBUTTONDOWN: shiftTap_ = false; OnLButtonDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp, false); return 0;
     case WM_LBUTTONDBLCLK: OnLButtonDown(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp, true); return 0;
     case WM_LBUTTONUP: OnLButtonUp(GET_X_LPARAM(lp), GET_Y_LPARAM(lp)); return 0;
     case WM_MOUSEMOVE: OnMouseMove(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), wp); return 0;

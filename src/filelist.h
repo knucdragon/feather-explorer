@@ -47,6 +47,7 @@ public:
     virtual void ListRename(FileList*, const std::wstring& fromPath, const std::wstring& newName) = 0;
     virtual void ListDrop(FileList*, const std::vector<std::wstring>& files, const std::wstring& targetDir, DWORD effect) = 0;
     virtual bool ListIsActive(FileList*) = 0;
+    virtual void ListShiftTap(FileList*) {}   // Shift만 눌렀다 뗌 (미리보기 중이면 퀵메뉴)
 };
 
 class FileList : public gfx::D2DWindow {
@@ -138,6 +139,7 @@ private:
     int wheelAccum_ = 0;
     // 클릭 후 선택 정리
     int pendingSingle_ = -1;
+    bool shiftTap_ = false;
     // 자세히 보기 열 너비 (머리글 경계를 끌어 조절 · 설정에 저장)
     float colExt_ = 64, colSize_ = 84, colDate_ = 124, colAttr_ = 52;
     int splitDrag_ = -1;

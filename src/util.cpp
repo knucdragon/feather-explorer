@@ -280,6 +280,12 @@ std::wstring ErrorText(DWORD err) {
     return s + L" (" + std::to_wstring(err) + L")";
 }
 
+std::wstring Upper(const std::wstring& s) {
+    std::wstring r = s;
+    if (!r.empty()) CharUpperBuffW(r.data(), (DWORD)r.size());
+    return r;
+}
+
 std::wstring Lower(const std::wstring& s) {
     std::wstring r = s;
     if (!r.empty()) CharLowerBuffW(r.data(), (DWORD)r.size());

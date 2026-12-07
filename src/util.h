@@ -38,6 +38,7 @@ std::wstring ErrorText(DWORD err);
 
 // ── 문자열 ──
 std::wstring Lower(const std::wstring& s);
+std::wstring Upper(const std::wstring& s);
 bool StartsWithNoCase(const std::wstring& s, const std::wstring& prefix);
 bool ContainsNoCase(const std::wstring& s, const std::wstring& sub);
 std::wstring Trim(const std::wstring& s);
