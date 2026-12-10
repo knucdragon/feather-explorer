@@ -1057,7 +1057,7 @@ void Pane::OnLoaded(Listing* L) {
     int oldTop = t->top, oldFocus = t->focus;
     std::vector<Entry> fresh = std::move(L->items);
     delete L;
-    SortEntries(fresh, t->sortKey, t->sortDesc);
+    SortEntries(fresh, t->sortKey, t->sortDesc, Cfg().folderOrder);
     for (auto& e : fresh)
         if (!t->restoreSelect.empty() && t->restoreSelect.count(util::Lower(e.name))) e.selected = true;
     if (t->filter.empty()) t->items = std::move(fresh);

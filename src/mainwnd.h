@@ -69,6 +69,7 @@ private:
     void ToggleNav();
     void BarsChanged();                // 명령 줄·탐색 창 다시 그리기 (선택·되돌리기·미리보기·클립보드가 바뀌면)
     void ShowSortMenu(POINT pt);
+    void SetFolderOrder(int order);   // 0 폴더 먼저, 1 파일 먼저, 2 섞어서 — 열린 탭을 모두 다시 정렬
     void ShowViewMenu(POINT pt);
     std::wstring CommandHint(int cmd);
     LRESULT HitTest(LPARAM lp);

@@ -21,6 +21,7 @@ struct Settings {
     // 표시
     bool showHidden = false;
     int layout = 0;                   // 화면 배치: 0 탐색기형(탐색 창·검색 상자·명령 줄), 1 간결형(목록을 가장 넓게)
+    int folderOrder = 0;              // 정렬할 때 0 폴더 먼저, 1 파일 먼저, 2 폴더·파일 섞어서
     bool showNav = true;              // 탐색기형의 왼쪽 탐색 창
     int navW = 210;                   // 탐색 창 너비(DIP)
     int theme = 0;                    // 0 윈도 설정 따라가기, 1 밝게, 2 어둡게

@@ -36,7 +36,8 @@ struct Listing {
 // 폴더 읽기 (작업 스레드에서 호출 가능)
 Listing ReadFolder(const std::wstring& path, bool showHidden);
 // 정렬: 폴더 먼저, 이름은 숫자 인식(파일2 < 파일10)
-void SortEntries(std::vector<Entry>& v, int key, bool desc);
+// folderOrder: 0 폴더 먼저, 1 파일 먼저, 2 폴더·파일 섞어서 (정렬 기준만으로)
+void SortEntries(std::vector<Entry>& v, int key, bool desc, int folderOrder = 0);
 // 탭 제목 등에 쓰는 이름
 std::wstring DisplayName(const std::wstring& path);
 bool IsDrivesPath(const std::wstring& p);

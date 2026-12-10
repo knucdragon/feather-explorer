@@ -923,9 +923,34 @@ void MainWindow::ShowSortMenu(POINT pt) {
     v.push_back(ui::MenuItem::Sep());
     radio(10, L"오름차순 (가 → 하, 작은 것부터)", !t->sortDesc);
     radio(11, L"내림차순 (하 → 가, 큰 것·새것부터)", t->sortDesc);
+    v.push_back(ui::MenuItem::Sep());
+    v.push_back(ui::MenuItem::Head(L"폴더·파일 순서"));
+    radio(21, L"폴더 먼저", Cfg().folderOrder == 0);
+    radio(22, L"파일 먼저", Cfg().folderOrder == 1);
+    radio(23, L"섞어서 (정렬 기준만으로)", Cfg().folderOrder == 2);
     int cmd = ui::PopupMenu(hwnd_, pt, v);
     if (cmd >= 1 && cmd <= 5) Active().List().SetSort(cmd - 1, cmd - 1 == 2 || cmd - 1 == 3);   // 크기·날짜는 큰 것·새것부터
     else if (cmd == 10 || cmd == 11) Active().List().SetSort(t->sortKey, cmd == 11);
+    else if (cmd >= 21 && cmd <= 23) SetFolderOrder(cmd - 21);
+}
+
+void MainWindow::SetFolderOrder(int order) {
+    order = std::max(0, std::min(2, order));
+    if (Cfg().folderOrder == order) return;
+    Cfg().folderOrder = order;
+    for (auto& p : panes_) {
+        for (int i = 0; i < p->TabCount(); ++i) {
+            TabState* t = p->TabAt(i);
+            if (!t || IsDrivesPath(t->path) || i == p->ActiveIndex()) continue;
+            SortEntries(t->items, t->sortKey, t->sortDesc, order);   // 안 보이는 탭은 줄만 다시 세움
+            if (!t->filter.empty()) SortEntries(t->all, t->sortKey, t->sortDesc, order);
+            t->focus = t->items.empty() ? -1 : std::min(std::max(t->focus, 0), (int)t->items.size() - 1);
+        }
+        if (TabState* a = p->Active()) p->List().SetSort(a->sortKey, a->sortDesc);   // 보이는 탭은 고른 항목을 따라감
+    }
+    SaveState();
+    const wchar_t* names[] = {L"폴더 먼저", L"파일 먼저", L"폴더·파일 섞어서"};
+    Toast(L"1F4C2", std::wstring(L"정렬: ") + names[order]);
 }
 
 void MainWindow::ShowViewMenu(POINT pt) {
@@ -1469,6 +1494,8 @@ std::vector<ui::SettingRow> MainWindow::SettingRows() {
     head(L"화면");
     choice(15, L"1F5C2", L"화면 배치", L"탐색기형: 탐색 창·검색·명령 줄 / 간결형: 목록을 가장 넓게", {L"탐색기형", L"간결형"}, Explorer() ? 0 : 1);
     choice(40, L"1F3A8", L"화면 테마", L"", {L"윈도 설정", L"밝게", L"어둡게"}, Cfg().theme);
+    choice(41, L"1F4C2", L"폴더·파일 순서", L"정렬할 때 폴더를 앞에 둘지, 파일을 앞에 둘지, 섞을지",
+           {L"폴더 먼저", L"파일 먼저", L"섞어서"}, Cfg().folderOrder);
     toggle(14, L"1F4C2", L"탐색 창", L"왼쪽에 바탕 화면·다운로드·즐겨찾기·드라이브 (탐색기형)", Explorer() && Cfg().showNav, !Explorer());
     toggle(13, L"1FA9F", L"두 창 보기", L"두 폴더를 나란히 · Alt+F2", Cfg().dual);
     toggle(12, L"1F440", L"숨김 파일 보기", L"Ctrl+H", Cfg().showHidden);
@@ -1492,6 +1519,7 @@ void MainWindow::SettingChanged(int id, int value) {
     case 22: OpenWindowsExplorer(Active().Path()); return;
     case 15: SetLayout(value); break;
     case 40: SetThemeMode(value); return;
+    case 41: SetFolderOrder(value); return;
     case 14: if (Cfg().showNav != (value != 0)) ToggleNav(); break;
     case 13: if (Cfg().dual != (value != 0)) ToggleDual(); break;
     case 12: if (Cfg().showHidden != (value != 0)) ToggleHidden(); break;

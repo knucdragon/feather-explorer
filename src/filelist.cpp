@@ -470,8 +470,8 @@ void FileList::SetSort(int key, bool desc) {
     tab_->sortKey = std::max(0, std::min(4, key));
     tab_->sortDesc = desc;
     std::wstring focusName = (tab_->focus >= 0 && tab_->focus < Count()) ? tab_->items[tab_->focus].name : L"";
-    SortEntries(tab_->items, tab_->sortKey, tab_->sortDesc);
-    if (!tab_->filter.empty()) SortEntries(tab_->all, tab_->sortKey, tab_->sortDesc);
+    SortEntries(tab_->items, tab_->sortKey, tab_->sortDesc, Cfg().folderOrder);
+    if (!tab_->filter.empty()) SortEntries(tab_->all, tab_->sortKey, tab_->sortDesc, Cfg().folderOrder);
     for (int i = 0; i < Count(); ++i) if (tab_->items[i].name == focusName) { tab_->focus = i; break; }
     EnsureVisible(tab_->focus);
     Changed();

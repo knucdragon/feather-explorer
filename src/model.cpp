@@ -130,12 +130,12 @@ Listing ReadFolder(const std::wstring& path, bool showHidden) {
     return L;
 }
 
-void SortEntries(std::vector<Entry>& v, int key, bool desc) {
+void SortEntries(std::vector<Entry>& v, int key, bool desc, int folderOrder) {
     std::stable_sort(v.begin(), v.end(), [&](const Entry& a, const Entry& b) {
         // 내 PC: 즐겨찾기 → 자주 쓰는 폴더 → 드라이브 순 (정렬 기준과 관계없이 고정)
         if (a.isDrive && b.isDrive) return a.rank != b.rank ? a.rank < b.rank : a.drivePath < b.drivePath;
         bool ad = a.isDir(), bd = b.isDir();
-        if (ad != bd) return ad; // 폴더 먼저
+        if (ad != bd && folderOrder != 2) return folderOrder == 1 ? bd : ad;   // 폴더 먼저 / 파일 먼저 (오름·내림과 관계없이)
         int c = 0;
         switch (key) {
         case 1: {
@@ -143,7 +143,12 @@ void SortEntries(std::vector<Entry>& v, int key, bool desc) {
             c = StrCmpLogicalW(ea.c_str(), eb.c_str());
             break;
         }
-        case 2: c = ad ? 0 : (a.size < b.size ? -1 : a.size > b.size ? 1 : 0); break;
+        case 2: {
+            // 폴더는 크기가 없으므로 섞어서 정렬할 때는 가장 작은 것으로 봄
+            if (ad || bd) c = ad == bd ? 0 : (ad ? -1 : 1);
+            else c = a.size < b.size ? -1 : a.size > b.size ? 1 : 0;
+            break;
+        }
         case 3: c = CompareFileTime(&a.mtime, &b.mtime); break;
         case 4: c = (int)(a.attrs & 0xFF) - (int)(b.attrs & 0xFF); break;
         default: break;
