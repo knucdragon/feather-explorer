@@ -63,6 +63,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         std::wstring we = has(L"/hook") ? L"on" : util::Lower(after(L"/setwine"));
         if (we == L"on") { if (integration::SetWinEHook(true)) Cfg().winEHook = true; }
         else if (we == L"off") { integration::SetWinEHook(false); Cfg().winEHook = false; }
+        if (we == L"on" || we == L"off") Cfg().askedWinE = true;   // 설치할 때 골랐으면 처음 실행 때 다시 묻지 않음
         std::wstring as = util::Lower(after(L"/setautostart"));
         if (as == L"on") integration::SetAutoStart(true);
         else if (as == L"off") integration::SetAutoStart(false);
