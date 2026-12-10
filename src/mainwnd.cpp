@@ -1368,7 +1368,8 @@ ui::DialogSpec MainWindow::WinEQuestion() {
 }
 
 void MainWindow::MaybeAskWinE() {
-    if (shotMode_ || Cfg().askedWinE || !IsWindowVisible(hwnd_)) return;
+    // 다른 대화 상자가 떠 있으면(창이 잠겨 있으면) 이번에는 묻지 않고 다음에 창을 열 때 물음
+    if (shotMode_ || Cfg().askedWinE || !IsWindowVisible(hwnd_) || !IsWindowEnabled(hwnd_)) return;
     if (integration::IsWinEHookOn()) { Cfg().askedWinE = true; SaveState(); return; }
     Cfg().askedWinE = true;   // 고르지 않고 닫아도 다시 묻지 않음
     SaveState();
