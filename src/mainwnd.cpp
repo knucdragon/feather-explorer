@@ -942,9 +942,12 @@ void MainWindow::SetFolderOrder(int order) {
         for (int i = 0; i < p->TabCount(); ++i) {
             TabState* t = p->TabAt(i);
             if (!t || IsDrivesPath(t->path) || i == p->ActiveIndex()) continue;
-            SortEntries(t->items, t->sortKey, t->sortDesc, order);   // 안 보이는 탭은 줄만 다시 세움
+            // 안 보이는 탭은 줄만 다시 세움 (고른 항목은 이름으로 따라감)
+            std::wstring focusName = t->focus >= 0 && t->focus < (int)t->items.size() ? t->items[t->focus].name : L"";
+            SortEntries(t->items, t->sortKey, t->sortDesc, order);
             if (!t->filter.empty()) SortEntries(t->all, t->sortKey, t->sortDesc, order);
-            t->focus = t->items.empty() ? -1 : std::min(std::max(t->focus, 0), (int)t->items.size() - 1);
+            for (int k = 0; k < (int)t->items.size(); ++k)
+                if (t->items[k].name == focusName) { t->focus = k; break; }
         }
         if (TabState* a = p->Active()) p->List().SetSort(a->sortKey, a->sortDesc);   // 보이는 탭은 고른 항목을 따라감
     }
