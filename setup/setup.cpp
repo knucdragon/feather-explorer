@@ -429,7 +429,7 @@ void SetupWindow::OnPaint(ID2D1DeviceContext*) {
         float y = 122;
         Card(D2D1::RectF(pad, y, W - pad, y + 66), L"1F4CC", L"윈도 시작할 때 트레이에 띄우기", L"Ctrl+Alt+E로 어디서든 바로 열림", OptAuto, optAuto_ ? 1 : 0);
         y += 76;
-        Card(D2D1::RectF(pad, y, W - pad, y + 66), L"2328", L"Win+E로 깃털 탐색기 열기", L"윈도 탐색기 대신 열림 · 앱 메뉴에서 언제든 끌 수 있음", OptWinE, optWinE_ ? 1 : 0);
+        Card(D2D1::RectF(pad, y, W - pad, y + 66), L"2328", L"Win+E로 깃털 탐색기 열기", L"윈도 탐색기 대신 열림 · 설정(⚙)에서 언제든 끌 수 있음", OptWinE, optWinE_ ? 1 : 0);
         y += 76;
         Card(D2D1::RectF(pad, y, W - pad, y + 66), L"1F5A5", L"바탕 화면에 바로 가기", L"바탕 화면 아이콘으로도 열기", OptDesk, optDesk_ ? 1 : 0);
         Text(L"설치 위치: 내 사용자 폴더 · 관리자 권한 필요 없음", fSmall_.Get(), D2D1::RectF(pad, primary.top, secondary.left - 12, primary.bottom), c.text3);
