@@ -34,6 +34,8 @@ struct Settings {
     int tipVersion = 0;               // 새 기능 안내를 어디까지 보여 줬는지
     bool fresh = false;               // 설정 파일이 없었음 (처음 설치) — 저장하지 않음
     bool askedWinE = false;           // Win+E 연결을 한 번 물어봤음
+    bool defaultExplorer = false;     // 기본 탐색기로 씀 (폴더 열기·Win+E·윈도 탐색기 창 가로채기)
+    bool askedDefault = false;        // 기본 탐색기로 쓸지 한 번 물어봤음
     // 즐겨찾기 폴더 (내 PC 첫 화면 맨 위, 주소 줄 '내 PC' 목록에 표시)
     std::vector<std::wstring> favorites;
     bool IsFavorite(const std::wstring& path) const;

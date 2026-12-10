@@ -50,16 +50,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     // 설치·제거 프로그램이 부르는 명령 (창 없이 처리하고 끝냄)
     if (has(L"/unhook")) {
+        integration::SetFolderHook(false);   // 지운 뒤 폴더가 안 열리는 일이 없도록 가장 먼저
         integration::SetWinEHook(false);
         integration::SetAutoStart(false);
         QuitRunning();
         return 0;
     }
     if (has(L"/quit")) { QuitRunning(); return 0; }
-    // 설치 프로그램이 고른 선택 반영: /setwine on|off, /setautostart on|off (/hook = /setwine on)
+    // 설치 프로그램이 고른 선택 반영: /setdefault on|off(기본 탐색기), /setwine on|off, /setautostart on|off (/hook = /setwine on)
     // (/wine 은 Win+E로 열 때 붙는 표시라 다른 이름을 씀)
-    if (has(L"/hook") || has(L"/setwine") || has(L"/setautostart")) {
+    if (has(L"/hook") || has(L"/setwine") || has(L"/setautostart") || has(L"/setdefault")) {
         Cfg().Load();
+        std::wstring df = util::Lower(after(L"/setdefault"));
+        if (df == L"on") {
+            bool ok = integration::SetFolderHook(true);
+            if (integration::SetWinEHook(true)) Cfg().winEHook = true;
+            integration::SetAutoStart(true);   // 미리 떠 있어야 다른 프로그램의 '폴더 열기'를 받음
+            Cfg().defaultExplorer = ok;
+        } else if (df == L"off") {
+            integration::SetFolderHook(false);
+            integration::SetWinEHook(false);
+            Cfg().winEHook = false;
+            Cfg().defaultExplorer = false;
+        }
+        if (df == L"on" || df == L"off") Cfg().askedDefault = Cfg().askedWinE = true;
         std::wstring we = has(L"/hook") ? L"on" : util::Lower(after(L"/setwine"));
         if (we == L"on") { if (integration::SetWinEHook(true)) Cfg().winEHook = true; }
         else if (we == L"off") { integration::SetWinEHook(false); Cfg().winEHook = false; }

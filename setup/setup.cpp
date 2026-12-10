@@ -429,7 +429,7 @@ void SetupWindow::OnPaint(ID2D1DeviceContext*) {
         float y = 122;
         Card(D2D1::RectF(pad, y, W - pad, y + 66), L"1F4CC", L"윈도 시작할 때 트레이에 띄우기", L"Ctrl+Alt+E로 어디서든 바로 열림", OptAuto, optAuto_ ? 1 : 0);
         y += 76;
-        Card(D2D1::RectF(pad, y, W - pad, y + 66), L"2328", L"Win+E로 깃털 탐색기 열기", L"윈도 탐색기 대신 열림 · 설정(⚙)에서 언제든 끌 수 있음", OptWinE, optWinE_ ? 1 : 0);
+        Card(D2D1::RectF(pad, y, W - pad, y + 66), L"1FAB6", L"기본 탐색기로 쓰기", L"Win+E · 폴더 열기까지 깃털 탐색기로 · 설정(⚙)에서 언제든 끌 수 있음", OptWinE, optWinE_ ? 1 : 0);
         y += 76;
         Card(D2D1::RectF(pad, y, W - pad, y + 66), L"1F5A5", L"바탕 화면에 바로 가기", L"바탕 화면 아이콘으로도 열기", OptDesk, optDesk_ ? 1 : 0);
         Text(L"설치 위치: 내 사용자 폴더 · 관리자 권한 필요 없음", fSmall_.Get(), D2D1::RectF(pad, primary.top, secondary.left - 12, primary.bottom), c.text3);
@@ -470,7 +470,7 @@ void SetupWindow::OnPaint(ID2D1DeviceContext*) {
             y += 54;
         };
         tip(L"2328", L"Ctrl+Alt+E", L"어디서든 깃털 탐색기를 열고 숨김");
-        if (optWinE_) tip(L"1FA9F", L"Win+E", L"윈도 탐색기 대신 깃털 탐색기가 열림");
+        if (optWinE_) tip(L"1FA9F", L"기본 탐색기", L"Win+E · 폴더 열기 · 내려받은 파일의 '폴더 열기'까지 깃털 탐색기로");
         tip(L"1F5C2", L"Ctrl+T · Tab · F7/F8", L"새 탭 · 왼쪽/오른쪽 창 바꾸기 · 반대편 창으로 복사/이동");
         Button(secondary, L"닫기", Finish, ui::BtnStyle::Normal);
         Button(primary, L"깃털 탐색기 열기", Launch, ui::BtnStyle::Primary);
@@ -575,7 +575,8 @@ void SetupWindow::StartInstall(bool reinstall) {
             PostMessageW(hwnd_, WM_SETUP_STATUS, 0, (LPARAM) new std::wstring(L"선택한 설정 반영하는 중"));
             Installed in = FindInstalled();
             std::wstring exe = InstalledExe(in);
-            RunAndWait(exe, std::wstring(L"/setwine ") + (winE ? L"on" : L"off") + L" /setautostart " + (autoS ? L"on" : L"off"));
+            // 기본 탐색기를 켜면 시작할 때 미리 띄우기도 함께 켜짐 (/setdefault가 처리)
+            RunAndWait(exe, std::wstring(L"/setdefault ") + (winE ? L"on" : L"off") + L" /setautostart " + (autoS || winE ? L"on" : L"off"));
             MakeDesktopLink(exe, desk);
             RegisterArp(in);
             if (autoS) {

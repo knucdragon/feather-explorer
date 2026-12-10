@@ -5,6 +5,7 @@
 #include "quickview.h"
 #include "quickmenu.h"
 #include "navpane.h"
+#include "explorerwatch.h"
 
 class MainWindow : public gfx::D2DWindow, public PaneHost, public qv::QuickViewHost, public NavHost {
 public:
@@ -127,11 +128,16 @@ private:
     void FavoritesChanged();
     void ToggleWinE();
     void SetWinE(bool on, bool quiet);   // quiet: 안내 창 없이 (설정 창·처음 질문에서)
+    // 기본 탐색기: 폴더 열기 연결 + Win+E + 시작할 때 미리 띄우기 + 윈도 탐색기 창 가로채기
+    void SetDefaultExplorer(bool on, bool quiet);
+    void UpdateWatcher();
+    void OpenWindowsExplorer(const std::wstring& path);   // 가로채지 않고 윈도 탐색기로
+    void OpenFromOutside(const std::wstring& path);        // 다른 프로그램이 연 폴더·파일: 지금 탭이 같은 폴더면 그대로, 아니면 새 탭
     void ShowSettings(const std::wstring& shotPng = L"");
     std::vector<ui::SettingRow> SettingRows();
     void SettingChanged(int id, int value);
     void MaybeAskWinE();                 // 처음 한 번: Win+E로 깃털 탐색기를 열지 물음
-    ui::DialogSpec WinEQuestion();
+    ui::DialogSpec DefaultQuestion();
     void ToggleAutoStart();
     void SetThemeMode(int mode);
 
@@ -160,6 +166,7 @@ private:
     int hoverStatus_ = -1;
     std::wstring cmdHint_;                // 명령 줄 단추 설명 (상태 줄 오른쪽)
     std::unique_ptr<NavPane> nav_;
+    std::unique_ptr<ExplorerWatcher> watcher_;
     std::vector<UndoAction> undo_;
     bool shotMode_ = false;
     std::unique_ptr<qv::QuickView> qv_;   // 화면 그림 만들 때는 설정을 저장하지 않음

@@ -94,9 +94,11 @@ bool MainWindow::Create(bool startHidden) {
     taskbarCreated_ = RegisterWindowMessageW(L"TaskbarCreated");
     AddTray();
     RegisterHotkey();
-    // Win+E 연결 상태를 설정과 맞춤 (프로그램 위치가 바뀌었을 수 있음)
-    if (s.winEHook) integration::SetWinEHook(true);
+    // Win+E·폴더 열기 연결 상태를 설정과 맞춤 (프로그램 위치가 바뀌었을 수 있음)
+    if (s.winEHook || s.defaultExplorer) integration::SetWinEHook(true);
+    if (s.defaultExplorer) integration::SetFolderHook(true);
     if (integration::IsAutoStartOn()) integration::SetAutoStart(true);
+    UpdateWatcher();
 
     ApplyTheme();
     LayoutChildren();
@@ -1355,27 +1357,85 @@ void MainWindow::SetWinE(bool on, bool quiet) {
                  false, L"2328");
 }
 
-ui::DialogSpec MainWindow::WinEQuestion() {
+ui::DialogSpec MainWindow::DefaultQuestion() {
     ui::DialogSpec s;
-    s.emoji = L"2328";
-    s.title = L"Win+E로 깃털 탐색기를 열까요?";
-    s.body = L"Win+E와 작업 표시줄의 탐색기 아이콘을 누르면 깃털 탐색기가 열림. 설정에서 언제든 바꿀 수 있음.";
-    s.options = {{1, L"1FAB6", L"깃털 탐색기로 열기 (추천)", L"Win+E · 작업 표시줄 탐색기 아이콘 · 내 PC 열기"},
-                 {2, L"1F9ED", L"윈도 탐색기 그대로 두기", L"필요하면 나중에 ⋯ → 설정에서 켬"}};
+    s.emoji = L"1FAB6";
+    s.title = L"깃털 탐색기를 기본 탐색기로 쓸까요?";
+    s.body = L"폴더를 열 때마다 깃털 탐색기로 열림. ⚙ 설정에서 언제든 원래대로 돌릴 수 있음.";
+    s.options = {{1, L"1FAB6", L"기본 탐색기로 쓰기 (추천)", L"Win+E · 폴더 열기 · 내려받은 파일의 '폴더 열기'까지"}};
+    if (!integration::IsWinEHookOn()) s.options.push_back({2, L"2328", L"Win+E만 깃털 탐색기로", L"Win+E와 작업 표시줄 탐색기 아이콘만"});
+    s.options.push_back({3, L"1F9ED", L"윈도 탐색기 그대로 두기", L"필요하면 나중에 ⚙ 설정에서 켬"});
     s.defaultId = 1;
-    s.cancelId = 2;
+    s.cancelId = 3;
     return s;
 }
 
 void MainWindow::MaybeAskWinE() {
     // 다른 대화 상자가 떠 있으면(창이 잠겨 있으면) 이번에는 묻지 않고 다음에 창을 열 때 물음
-    if (shotMode_ || Cfg().askedWinE || !IsWindowVisible(hwnd_) || !IsWindowEnabled(hwnd_)) return;
-    if (integration::IsWinEHookOn()) { Cfg().askedWinE = true; SaveState(); return; }
-    Cfg().askedWinE = true;   // 고르지 않고 닫아도 다시 묻지 않음
+    if (shotMode_ || Cfg().askedDefault || !IsWindowVisible(hwnd_) || !IsWindowEnabled(hwnd_)) return;
+    Cfg().askedDefault = Cfg().askedWinE = true;   // 고르지 않고 닫아도 다시 묻지 않음
     SaveState();
-    ui::DialogSpec s = WinEQuestion();
-    if (ui::ShowDialog(hwnd_, s) == 1) SetWinE(true, true);
+    if (Cfg().defaultExplorer) return;
+    ui::DialogSpec s = DefaultQuestion();
+    int r = ui::ShowDialog(hwnd_, s);
+    if (r == 1) SetDefaultExplorer(true, true);
+    else if (r == 2) SetWinE(true, true);
     SetFocus(Active().List().hwnd());
+}
+
+void MainWindow::SetDefaultExplorer(bool on, bool quiet) {
+    bool ok = integration::SetFolderHook(on);
+    if (on) {
+        if (integration::SetWinEHook(true)) Cfg().winEHook = true;
+        else ok = false;
+        integration::SetAutoStart(true);   // 미리 떠 있어야 다른 프로그램의 '폴더 열기'를 받음
+    } else {
+        integration::SetWinEHook(false);
+        Cfg().winEHook = false;
+    }
+    if (on && !ok) integration::SetFolderHook(false);
+    Cfg().defaultExplorer = on && ok;
+    Cfg().askedDefault = Cfg().askedWinE = true;
+    SaveState();
+    UpdateWatcher();
+    BarsChanged();
+    if (on && !ok) {
+        ui::Info(hwnd_, L"기본 탐색기로 바꾸지 못함", L"윈도 설정(레지스트리)에 쓰지 못함. 다시 해 보거나 PC를 다시 시작한 뒤 해 보면 됨.", true);
+        return;
+    }
+    if (quiet) Toast(L"1FAB6", on ? L"기본 탐색기로 바꿈 · 폴더를 열면 깃털 탐색기로 열림" : L"윈도 탐색기를 다시 기본으로 씀");
+    else if (on)
+        ui::Info(hwnd_, L"깃털 탐색기가 기본 탐색기가 됨",
+                 L"Win+E, 바탕 화면 폴더, 내려받은 파일의 '폴더 열기'가 모두 깃털 탐색기로 열림.\n윈도 탐색기가 필요하면 ⋯ → '윈도 탐색기로 열기'를 쓰면 됨.",
+                 false, L"1FAB6");
+}
+
+void MainWindow::UpdateWatcher() {
+    bool want = Cfg().defaultExplorer && !shotMode_;
+    if (want && !watcher_) {
+        watcher_ = std::make_unique<ExplorerWatcher>(hwnd_);
+        watcher_->Start();
+    } else if (!want && watcher_) {
+        watcher_.reset();
+    }
+}
+
+void MainWindow::OpenWindowsExplorer(const std::wstring& path) {
+    if (watcher_) watcher_->Bypass(8000);   // 일부러 여는 윈도 탐색기는 가로채지 않음
+    integration::OpenInWindowsExplorer(path);
+}
+
+void MainWindow::OpenFromOutside(const std::wstring& target) {
+    std::wstring folder = target;
+    if (!IsDrivesPath(target)) {
+        DWORD a = GetFileAttributesW(util::LongPath(target).c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) folder = util::Parent(target);
+    }
+    Pane& p = Active();
+    TabState* t = p.Active();
+    bool same = t && (IsDrivesPath(folder) ? IsDrivesPath(t->path) : (!IsDrivesPath(t->path) && util::PathEquals(t->path, folder)));
+    if (same) p.Navigate(target, false);   // 같은 폴더면 새 탭 없이 그 파일만 골라 줌
+    else p.NewTab(target);
 }
 
 // ── 설정 창: 자주 바꾸는 것만, 바로 적용 ──
@@ -1393,10 +1453,13 @@ std::vector<ui::SettingRow> MainWindow::SettingRows() {
         R r; r.kind = R::Button; r.id = id; r.emoji = emoji; r.title = title; r.desc = desc; r.button = btn; v.push_back(r);
     };
     head(L"기본 탐색기");
-    toggle(20, L"2328", L"Win+E로 깃털 탐색기 열기", L"Win+E · 작업 표시줄의 탐색기 아이콘 · 내 PC 열기를 깃털 탐색기로. 끄면 원래대로",
-           integration::IsWinEHookOn());
-    toggle(23, L"1F680", L"윈도 시작할 때 미리 띄워 두기", L"트레이에 숨어 있다가 Win+E·Ctrl+Alt+E에 바로 열림",
-           integration::IsAutoStartOn());
+    bool def = Cfg().defaultExplorer && integration::IsFolderHookOn();
+    toggle(24, L"1FAB6", L"깃털 탐색기를 기본 탐색기로", L"Win+E · 폴더 열기 · 내려받은 파일의 '폴더 열기'까지 깃털 탐색기로. 끄면 원래대로", def);
+    toggle(20, L"2328", L"Win+E로 깃털 탐색기 열기",
+           def ? L"기본 탐색기에 들어 있음" : L"Win+E · 작업 표시줄의 탐색기 아이콘만 깃털 탐색기로", integration::IsWinEHookOn(), def);
+    toggle(23, L"1F680", L"윈도 시작할 때 미리 띄워 두기",
+           def ? L"기본 탐색기는 미리 떠 있어야 다른 프로그램의 '폴더 열기'를 받음" : L"트레이에 숨어 있다가 Win+E·Ctrl+Alt+E에 바로 열림",
+           integration::IsAutoStartOn(), def);
     {
         R r; r.kind = R::Note; r.emoji = L"26A1"; r.title = L"Ctrl+Alt+E";
         r.desc = L"어디서든 깃털 탐색기를 불러옴 (늘 켜져 있음)";
@@ -1423,9 +1486,10 @@ std::vector<ui::SettingRow> MainWindow::SettingRows() {
 
 void MainWindow::SettingChanged(int id, int value) {
     switch (id) {
+    case 24: SetDefaultExplorer(value != 0, true); return;
     case 20: SetWinE(value != 0, true); return;
     case 23: integration::SetAutoStart(value != 0); return;
-    case 22: integration::OpenInWindowsExplorer(Active().Path()); return;
+    case 22: OpenWindowsExplorer(Active().Path()); return;
     case 15: SetLayout(value); break;
     case 40: SetThemeMode(value); return;
     case 14: if (Cfg().showNav != (value != 0)) ToggleNav(); break;
@@ -1532,7 +1596,7 @@ void MainWindow::RunAppMenuCommand(int cmd) {
     case 16: SetLayout(1); break;
     case 20: ToggleWinE(); break;
     case 21: Cfg().confirmMove = !Cfg().confirmMove; break;
-    case 22: integration::OpenInWindowsExplorer(Active().Path()); break;
+    case 22: OpenWindowsExplorer(Active().Path()); break;
     case 23: ToggleAutoStart(); break;
     case 30: Quit(); return;
     case 31: ShowAbout(); break;
@@ -1582,7 +1646,7 @@ void MainWindow::TrayMenu() {
     PostMessageW(hwnd_, WM_NULL, 0, 0);
     if (cmd == 1) ShowMain();
     else if (cmd == 2) ToggleWinE();
-    else if (cmd == 3) integration::OpenInWindowsExplorer(L"");
+    else if (cmd == 3) OpenWindowsExplorer(L"");
     else if (cmd == 4) Quit();
     else if (cmd == 5) { ShowMain(); ShowSettings(); }
 }
@@ -1596,6 +1660,16 @@ void MainWindow::ShowMain() {
     if (IsIconic(hwnd_)) ShowWindow(hwnd_, SW_RESTORE);
     else if (!IsWindowVisible(hwnd_)) ShowWindow(hwnd_, Cfg().maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     SetForegroundWindow(hwnd_);
+    if (GetForegroundWindow() != hwnd_) {
+        // 다른 프로그램이 앞에 있을 때(가로챈 '폴더 열기' 등) 윈도가 앞으로 가져오기를 막으면 입력 스레드를 잠깐 붙여서 가져옴
+        HWND fg = GetForegroundWindow();
+        DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
+        if (fgThread && fgThread != me && AttachThreadInput(fgThread, me, TRUE)) {
+            SetForegroundWindow(hwnd_);
+            BringWindowToTop(hwnd_);
+            AttachThreadInput(fgThread, me, FALSE);
+        }
+    }
     SetFocus(Active().List().hwnd());
     ShowNewFeatureTip();
     PostMessageW(hwnd_, WM_APP_ASK_WINE, 0, 0);
@@ -1621,15 +1695,20 @@ void MainWindow::HandleCommandLine(const std::wstring& cmdline, bool fromOther) 
         if (la == L"/wine") wine = true;
         else if (la == L"/quit") { if (fromOther) { LocalFree(argv); Quit(true); return; } }
         else if (!a.empty() && a[0] == L'/') {}
-        else if (!a.empty()) path = a;
+        else if (!a.empty()) {
+            // 드라이브를 열 때 "C:\"처럼 따옴표 앞 역슬래시가 따옴표로 읽히는 것 바로잡기
+            while (!a.empty() && a.back() == L'"') a.pop_back();
+            if (a.size() == 2 && a[1] == L':') a += L'\\';
+            if (!a.empty()) path = a;
+        }
     }
     if (argv) LocalFree(argv);
     if (!fromOther) {
-        if (!path.empty()) Active().NewTab(path);
+        if (!path.empty()) OpenFromOutside(path);
         return;
     }
     bool wasVisible = IsWindowVisible(hwnd_) && !IsIconic(hwnd_);
-    if (!path.empty()) Active().NewTab(path);
+    if (!path.empty()) OpenFromOutside(path);
     else if (wine && wasVisible) Active().NewTab(kDrivesPath);
     ShowMain();
 }
@@ -1695,7 +1774,13 @@ LRESULT MainWindow::HitTest(LPARAM lp) {
 }
 
 LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == taskbarCreated_ && taskbarCreated_) { trayAdded_ = false; AddTray(); return 0; }
+    if (msg == taskbarCreated_ && taskbarCreated_) {
+        trayAdded_ = false;
+        AddTray();
+        // 윈도 탐색기(작업 표시줄)가 다시 시작되면 창 가로채기도 새로 연결
+        if (watcher_) { watcher_.reset(); UpdateWatcher(); }
+        return 0;
+    }
     switch (msg) {
     case WM_NCCALCSIZE:
         if (wp) {
@@ -1767,6 +1852,14 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_ASK_WINE:
         MaybeAskWinE();
         return 0;
+    case WM_APP_EXPLORER_OPEN: {
+        std::unique_ptr<std::wstring> path(reinterpret_cast<std::wstring*>(lp));
+        if (path && !path->empty()) {
+            OpenFromOutside(*path);
+            ShowMain();
+        }
+        return 0;
+    }
     case WM_DEVICECHANGE:
         // USB 등을 꽂거나 뺐으면 탐색 창·내 PC 드라이브 목록을 다시 읽음
         if (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) {
@@ -2247,8 +2340,8 @@ void MainWindow::RunShots(const std::wstring& dir) {
     // 설정 창 · 처음 한 번 묻는 Win+E 질문
     ShowSettings(util::Join(dir, L"19-settings.png"));
     {
-        ui::DialogSpec q = WinEQuestion();
-        ui::ShotDialog(hwnd_, q, util::Join(dir, L"20-ask-wine.png"));
+        ui::DialogSpec q = DefaultQuestion();
+        ui::ShotDialog(hwnd_, q, util::Join(dir, L"20-ask-default.png"));
     }
     // 화면 배치 비교: 간결형 두 창 · 탐색기형 두 창
     Cfg().dual = true;
