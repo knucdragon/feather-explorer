@@ -727,6 +727,7 @@ bool CommandBar::Create(HWND parent) {
         {kCmdQuick, L"26A1", L"퀵메뉴", 3, false, false},
         {kCmdMore, nullptr, L"", 3, false, false},
         {kCmdPreview, L"1F3DE", L"미리보기", 4, false, true},
+        {kCmdSettings, L"2699", L"설정", 4, false, true},
     };
     return true;
 }

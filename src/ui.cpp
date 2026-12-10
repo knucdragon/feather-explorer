@@ -1,4 +1,5 @@
 #include "ui.h"
+#include <functional>
 #include "util.h"
 #include <dwmapi.h>
 
@@ -657,6 +658,380 @@ void Info(HWND owner, const std::wstring& title, const std::wstring& body, bool 
     s.defaultId = 1;
     s.cancelId = 1;
     ShowDialog(owner, s);
+}
+
+// ════════════════ 설정 창 ════════════════
+// 줄마다 바로 적용 (따로 '확인'이 없음) — 바꾼 뒤에는 rows()로 실제 상태를 다시 읽어 보여 줌
+class SettingsWindow : public D2DWindow {
+public:
+    SettingsWindow(const std::wstring& title, std::function<std::vector<SettingRow>()> rows, std::function<void(int, int)> change)
+        : title_(title), rowsFn_(std::move(rows)), change_(std::move(change)) {}
+    bool Build(HWND owner);
+    void Run();
+
+protected:
+    void OnPaint(ID2D1DeviceContext*) override;
+    LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
+
+private:
+    struct Hit {
+        int row = -1, seg = -1;
+        bool close = false, done = false;
+        bool operator==(const Hit& o) const { return row == o.row && seg == o.seg && close == o.close && done == o.done; }
+    };
+    static constexpr float kHead = 68, kFoot = 70, kPad = 24;
+    void Layout();
+    Hit HitAt(float x, float y) const;
+    void Activate(int row, int seg);
+    bool Interactive(int i) const {
+        const auto& r = rows_[i];
+        return !r.disabled && (r.kind == SettingRow::Toggle || r.kind == SettingRow::Choice || r.kind == SettingRow::Button);
+    }
+    void MoveFocus(int dir);
+    void EnsureVisible(int i);
+    float ViewTop() const { return kHead; }
+    float ViewBottom() const { return H_ - kFoot; }
+    float MaxScroll() const { return std::max(0.f, contentH_ - (ViewBottom() - ViewTop())); }
+
+    std::wstring title_;
+    std::function<std::vector<SettingRow>()> rowsFn_;
+    std::function<void(int, int)> change_;
+    std::vector<SettingRow> rows_;
+    std::vector<D2D1_RECT_F> rowR_;                  // 내용 좌표 (스크롤 전)
+    std::vector<std::vector<D2D1_RECT_F>> segR_;     // 선택지 칸·단추 (내용 좌표)
+    std::vector<float> titleH_, descH_;
+    HWND owner_ = nullptr;
+    Com<IDWriteTextFormat> fTitle_, fHead_, fRow_, fDesc_, fSeg_, fBtn_;
+    float W_ = 560, H_ = 600, contentH_ = 0, scroll_ = 0;
+    D2D1_RECT_F closeR_{}, doneR_{};
+    Hit hover_, press_;
+    int focus_ = -1;
+    bool done_ = false, keyboard_ = false;
+};
+
+bool SettingsWindow::Build(HWND owner) {
+    owner_ = owner ? GetAncestor(owner, GA_ROOT) : nullptr;
+    POINT p0 = CenterPos(owner_, 100, 100);
+    if (!CreateTop(APP_NAME, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME, 0, owner_, p0.x, p0.y, 100, 100)) return false;
+    fTitle_ = Format(18.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, TitleFont());
+    fHead_ = Format(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    fRow_ = WrapFormat(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    fDesc_ = WrapFormat(12.5f);
+    fSeg_ = Format(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    fBtn_ = Format(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    rows_ = rowsFn_();
+    Layout();
+    // 화면 높이의 85%까지, 넘치면 스크롤
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromWindow(owner_ ? owner_ : hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+    float maxH = Dip(mi.rcWork.bottom - mi.rcWork.top) * 0.85f;
+    H_ = std::min(kHead + contentH_ + kFoot, std::max(360.f, maxH));
+    Layout();
+    int w = PxI(W_), h = PxI(H_);
+    POINT p = CenterPos(owner_, w, h);
+    MARGINS m{1, 1, 1, 1};
+    DwmExtendFrameIntoClientArea(hwnd_, &m);
+    SetWindowPos(hwnd_, nullptr, p.x, p.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    return true;
+}
+
+void SettingsWindow::Layout() {
+    const float inner = W_ - kPad * 2;
+    closeR_ = D2D1::RectF(W_ - 48, 16, W_ - 16, 48);
+    float bw = std::max(96.f, MeasureText(fBtn_.Get(), L"닫기") + 40);
+    doneR_ = D2D1::RectF(W_ - kPad - bw, H_ - kFoot + 14, W_ - kPad, H_ - kFoot + 14 + 42);
+    rowR_.assign(rows_.size(), {});
+    segR_.assign(rows_.size(), {});
+    titleH_.assign(rows_.size(), 0);
+    descH_.assign(rows_.size(), 0);
+    float y = 4;
+    for (size_t i = 0; i < rows_.size(); ++i) {
+        const auto& r = rows_[i];
+        if (r.kind == SettingRow::Head) {
+            y += i == 0 ? 4 : 18;
+            rowR_[i] = D2D1::RectF(kPad, y, kPad + inner, y + 26);
+            y += 26;
+            continue;
+        }
+        // 오른쪽 조작 부분 너비
+        float ctrlW = 0;
+        if (r.kind == SettingRow::Toggle) ctrlW = 44;
+        else if (r.kind == SettingRow::Choice) {
+            for (auto& ch : r.choices) ctrlW += MeasureText(fSeg_.Get(), ch) + 26;
+            ctrlW += 8;
+        } else if (r.kind == SettingRow::Button) ctrlW = MeasureText(fSeg_.Get(), r.button) + 30;
+        float tx = kPad + 14 + (r.emoji.empty() ? 0 : 36);
+        float tw = std::max(80.f, kPad + inner - 14 - (ctrlW > 0 ? ctrlW + 14 : 0) - tx);
+        float th = r.title.empty() ? 0 : MeasureHeight(fRow_.Get(), r.title, tw);
+        float dh = r.desc.empty() ? 0 : MeasureHeight(fDesc_.Get(), r.desc, tw);
+        titleH_[i] = th;
+        descH_[i] = dh;
+        float h = std::max(r.kind == SettingRow::Note ? 36.f : 58.f, 12 + th + (dh > 0 ? 3 + dh : 0) + 12);
+        rowR_[i] = D2D1::RectF(kPad, y, kPad + inner, y + h);
+        float cy = y + h / 2;
+        float right = kPad + inner - 14;
+        if (r.kind == SettingRow::Toggle) segR_[i].push_back(D2D1::RectF(right - 36, cy - 10, right, cy + 10));
+        else if (r.kind == SettingRow::Button) segR_[i].push_back(D2D1::RectF(right - ctrlW, cy - 16, right, cy + 16));
+        else if (r.kind == SettingRow::Choice) {
+            float x = right - ctrlW + 4;
+            for (auto& ch : r.choices) {
+                float sw = MeasureText(fSeg_.Get(), ch) + 26;
+                segR_[i].push_back(D2D1::RectF(x, cy - 14, x + sw, cy + 14));
+                x += sw;
+            }
+        }
+        y += h + 4;
+    }
+    contentH_ = y + 8;
+    scroll_ = std::min(scroll_, MaxScroll());
+}
+
+SettingsWindow::Hit SettingsWindow::HitAt(float x, float y) const {
+    Hit h;
+    if (In(closeR_, x, y)) { h.close = true; return h; }
+    if (In(doneR_, x, y)) { h.done = true; return h; }
+    if (y < ViewTop() || y >= ViewBottom()) return h;
+    float cy = y - ViewTop() + scroll_;
+    for (int i = 0; i < (int)rows_.size(); ++i) {
+        if (!In(rowR_[i], x, cy) || !Interactive(i)) continue;
+        h.row = i;
+        for (int s = 0; s < (int)segR_[i].size(); ++s)
+            if (In(segR_[i][s], x, cy)) h.seg = s;
+        return h;
+    }
+    return h;
+}
+
+void SettingsWindow::Activate(int i, int seg) {
+    if (i < 0 || i >= (int)rows_.size() || !Interactive(i)) return;
+    const SettingRow r = rows_[i];
+    int value = 0;
+    if (r.kind == SettingRow::Toggle) value = r.on ? 0 : 1;          // 줄 아무 곳이나 눌러도 켜고 끔
+    else if (r.kind == SettingRow::Choice) {
+        if (seg < 0) seg = (r.choice + 1) % std::max<int>(1, (int)r.choices.size());   // 글자 쪽을 누르면 다음 선택지
+        if (seg == r.choice) return;
+        value = seg;
+    } else if (r.kind == SettingRow::Button) {
+        if (seg < 0 && !keyboard_) return;                            // 단추만 눌러야 실행
+    }
+    change_(r.id, value);
+    if (!hwnd_) return;
+    rows_ = rowsFn_();
+    Layout();
+    Invalidate();
+}
+
+void SettingsWindow::MoveFocus(int dir) {
+    int n = (int)rows_.size();
+    if (n == 0) return;
+    int f = focus_;
+    for (int k = 0; k < n; ++k) {
+        f = f < 0 ? (dir > 0 ? 0 : n - 1) : (f + dir + n) % n;
+        if (Interactive(f)) { focus_ = f; EnsureVisible(f); Invalidate(); return; }
+    }
+}
+
+void SettingsWindow::EnsureVisible(int i) {
+    if (i < 0) return;
+    float viewH = ViewBottom() - ViewTop();
+    if (rowR_[i].top - 8 < scroll_) scroll_ = std::max(0.f, rowR_[i].top - 8);
+    else if (rowR_[i].bottom + 8 > scroll_ + viewH) scroll_ = std::min(MaxScroll(), rowR_[i].bottom + 8 - viewH);
+}
+
+void SettingsWindow::OnPaint(ID2D1DeviceContext*) {
+    const auto& c = C();
+    // 머리: 아이콘 + 제목 + 닫기
+    Emoji(L"2699", D2D1::RectF(kPad, 20, kPad + 28, 48));
+    Text(title_, fTitle_.Get(), D2D1::RectF(kPad + 40, 14, W_ - 60, 54), c.text);
+    if (hover_.close) FillRound(closeR_, 8, c.hover);
+    Cross((closeR_.left + closeR_.right) / 2, (closeR_.top + closeR_.bottom) / 2, 10, c.text3, 1.5f);
+    if (scroll_ > 0) LineH(0, W_, ViewTop() - 0.5f, c.line);
+    // 내용 (스크롤)
+    dc_->PushAxisAlignedClip(D2D1::RectF(0, ViewTop(), W_, ViewBottom()), D2D1_ANTIALIAS_MODE_ALIASED);
+    float oy = ViewTop() - scroll_;
+    for (int i = 0; i < (int)rows_.size(); ++i) {
+        const auto& r = rows_[i];
+        D2D1_RECT_F R = rowR_[i];
+        R.top += oy; R.bottom += oy;
+        if (R.bottom < ViewTop() || R.top > ViewBottom()) continue;
+        if (r.kind == SettingRow::Head) {
+            Text(r.title, fHead_.Get(), D2D1::RectF(R.left + 4, R.top, R.right, R.bottom), c.text3);
+            continue;
+        }
+        bool hov = hover_.row == i && Interactive(i);
+        bool foc = keyboard_ && focus_ == i;
+        if (r.kind != SettingRow::Note) {
+            FillRound(R, 12, hov ? c.hover : c.bgSub);
+            if (foc) StrokeRound(D2D1::RectF(R.left + 1, R.top + 1, R.right - 1, R.bottom - 1), 12, c.accent, 2.f);
+        }
+        float cy = (R.top + R.bottom) / 2;
+        float x = R.left + 14;
+        if (!r.emoji.empty()) {
+            Emoji(r.emoji.c_str(), D2D1::RectF(x, cy - 12, x + 24, cy + 12), r.disabled ? 0.4f : 1.f);
+            x += 36;
+        }
+        float right = R.right - 14 - (segR_[i].empty() ? 0 : (segR_[i].back().right - segR_[i].front().left) + 14);
+        float th = titleH_[i], dh = descH_[i];
+        float top = cy - (th + (dh > 0 ? 3 + dh : 0)) / 2;
+        if (!r.title.empty())
+            TextTop(r.title, fRow_.Get(), D2D1::RectF(x, top, std::max(x, right), top + th + 2), r.disabled ? c.disabled : c.text);
+        if (dh > 0) TextTop(r.desc, fDesc_.Get(), D2D1::RectF(x, top + th + 3, std::max(x, right), top + th + 3 + dh + 2), c.text3);
+        // 오른쪽 조작
+        if (r.kind == SettingRow::Toggle && !segR_[i].empty()) {
+            D2D1_RECT_F t = segR_[i][0];
+            t.top += oy; t.bottom += oy;
+            Toggle(t, r.on, hov);
+        } else if (r.kind == SettingRow::Choice && !segR_[i].empty()) {
+            D2D1_RECT_F all = D2D1::RectF(segR_[i].front().left - 3, segR_[i].front().top + oy - 3, segR_[i].back().right + 3,
+                                          segR_[i].back().bottom + oy + 3);
+            FillRound(all, 10, c.bgBar);
+            for (int s = 0; s < (int)segR_[i].size(); ++s) {
+                D2D1_RECT_F sr = segR_[i][s];
+                sr.top += oy; sr.bottom += oy;
+                bool sel = s == r.choice;
+                if (sel) FillRound(sr, 8, c.bg);
+                else if (hover_.row == i && hover_.seg == s) FillRound(sr, 8, c.hover);
+                Text(r.choices[s], fSeg_.Get(), sr, sel ? c.accent : (r.disabled ? c.disabled : c.text2), DWRITE_TEXT_ALIGNMENT_CENTER);
+            }
+        } else if (r.kind == SettingRow::Button && !segR_[i].empty()) {
+            D2D1_RECT_F b = segR_[i][0];
+            b.top += oy; b.bottom += oy;
+            FillRound(b, 9, hover_.row == i && hover_.seg == 0 ? c.hoverStrong : c.bgBar);
+            Text(r.button, fSeg_.Get(), b, c.text, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+    }
+    dc_->PopAxisAlignedClip();
+    if (MaxScroll() > 0) {
+        float track = ViewBottom() - ViewTop() - 12;
+        float th = std::max(28.f, track * (ViewBottom() - ViewTop()) / contentH_);
+        float ty = ViewTop() + 6 + (track - th) * (scroll_ / MaxScroll());
+        FillRound(D2D1::RectF(W_ - 9, ty, W_ - 5, ty + th), 2, c.text3, 0.5f);
+    }
+    // 바닥: 닫기 (바뀐 설정은 이미 적용됨)
+    LineH(0, W_, ViewBottom() + 0.5f, c.line);
+    Text(L"바꾼 내용은 바로 적용됨", fDesc_.Get(), D2D1::RectF(kPad, doneR_.top, doneR_.left - 12, doneR_.bottom), c.text3);
+    FillRound(doneR_, 11, hover_.done ? c.accentHover : c.accent);
+    Text(L"닫기", fBtn_.Get(), doneR_, c.onAccent, DWRITE_TEXT_ALIGNMENT_CENTER);
+}
+
+LRESULT SettingsWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_NCCALCSIZE:
+        if (wp) return 0;
+        break;
+    case WM_NCACTIVATE: return DefWindowProcW(hwnd_, msg, wp, -1);
+    case WM_NCHITTEST: {
+        POINT p{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        ScreenToClient(hwnd_, &p);
+        // 머리 부분은 끌어서 옮김
+        if (Dip(p.y) < kHead && !In(closeR_, Dip(p.x), Dip(p.y))) return HTCAPTION;
+        return HTCLIENT;
+    }
+    case WM_SETCURSOR:
+        if (LOWORD(lp) == HTCLIENT) {
+            POINT p; GetCursorPos(&p); ScreenToClient(hwnd_, &p);
+            Hit h = HitAt(Dip(p.x), Dip(p.y));
+            SetCursor(LoadCursor(nullptr, (h.row >= 0 || h.close || h.done) ? IDC_HAND : IDC_ARROW));
+            return TRUE;
+        }
+        break;
+    case WM_MOUSEMOVE: {
+        Hit h = HitAt(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
+        if (!(h == hover_)) { hover_ = h; Invalidate(); }
+        TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, hwnd_, 0};
+        TrackMouseEvent(&tme);
+        return 0;
+    }
+    case WM_MOUSELEAVE: hover_ = {}; Invalidate(); return 0;
+    case WM_LBUTTONDOWN:
+        press_ = HitAt(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
+        SetCapture(hwnd_);
+        return 0;
+    case WM_LBUTTONUP: {
+        ReleaseCapture();
+        Hit h = HitAt(Dip(GET_X_LPARAM(lp)), Dip(GET_Y_LPARAM(lp)));
+        Hit p = press_;
+        press_ = {};
+        if (!(h == p)) return 0;
+        if (h.close || h.done) { done_ = true; return 0; }
+        if (h.row >= 0) { keyboard_ = false; focus_ = h.row; Activate(h.row, h.seg); }
+        return 0;
+    }
+    case WM_MOUSEWHEEL:
+        scroll_ = std::clamp(scroll_ - GET_WHEEL_DELTA_WPARAM(wp) / 120.f * 60.f, 0.f, MaxScroll());
+        Invalidate();
+        return 0;
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: {
+        bool shift = GetKeyState(VK_SHIFT) < 0;
+        switch (wp) {
+        case VK_ESCAPE: done_ = true; return 0;
+        case VK_TAB: keyboard_ = true; MoveFocus(shift ? -1 : 1); return 0;
+        case VK_DOWN: keyboard_ = true; MoveFocus(1); return 0;
+        case VK_UP: keyboard_ = true; MoveFocus(-1); return 0;
+        case VK_LEFT: case VK_RIGHT:
+            if (focus_ >= 0 && rows_[focus_].kind == SettingRow::Choice) {
+                keyboard_ = true;
+                int n = (int)rows_[focus_].choices.size();
+                int s = rows_[focus_].choice + (wp == VK_RIGHT ? 1 : -1);
+                if (s >= 0 && s < n) Activate(focus_, s);
+            }
+            return 0;
+        case VK_SPACE: case VK_RETURN:
+            if (focus_ >= 0 && keyboard_) Activate(focus_, -1);
+            else if (wp == VK_RETURN) done_ = true;
+            return 0;
+        case VK_PRIOR: case VK_NEXT:
+            scroll_ = std::clamp(scroll_ + (wp == VK_NEXT ? 300.f : -300.f), 0.f, MaxScroll());
+            Invalidate();
+            return 0;
+        }
+        if (msg == WM_SYSKEYDOWN) break;
+        return 0;
+    }
+    case WM_CLOSE: done_ = true; return 0;
+    case WM_SETTINGCHANGE: case WM_THEMECHANGED: Invalidate(); break;
+    case WM_DPICHANGED: {
+        RECT* r = reinterpret_cast<RECT*>(lp);
+        D2DWindow::OnMessage(msg, wp, lp);
+        SetWindowPos(hwnd_, nullptr, r->left, r->top, PxI(W_), PxI(H_), SWP_NOZORDER | SWP_NOACTIVATE);
+        return 0;
+    }
+    }
+    return D2DWindow::OnMessage(msg, wp, lp);
+}
+
+void SettingsWindow::Run() {
+    bool reenable = owner_ && IsWindowEnabled(owner_);
+    if (reenable) EnableWindow(owner_, FALSE);
+    ShowWindow(hwnd_, SW_SHOW);
+    SetForegroundWindow(hwnd_);
+    SetFocus(hwnd_);
+    MSG m;
+    while (!done_ && hwnd_) {
+        BOOL r = GetMessageW(&m, nullptr, 0, 0);
+        if (r == 0) { PostQuitMessage((int)m.wParam); break; }
+        if (r < 0) break;
+        TranslateMessage(&m);
+        DispatchMessageW(&m);
+    }
+    if (reenable) EnableWindow(owner_, TRUE);
+    if (owner_ && IsWindowVisible(owner_)) SetActiveWindow(owner_);
+    if (hwnd_) DestroyWindow(hwnd_);
+}
+
+void ShowSettings(HWND owner, const std::wstring& title, std::function<std::vector<SettingRow>()> rows,
+                  std::function<void(int, int)> change, const std::wstring& shotPng) {
+    SettingsWindow w(title, std::move(rows), std::move(change));
+    if (!w.Build(owner)) return;
+    if (!shotPng.empty()) {
+        ShowWindow(w.hwnd(), SW_SHOW);
+        SetForegroundWindow(w.hwnd());
+        Pump(500);
+        CaptureWindowPng(w.hwnd(), shotPng);
+        DestroyWindow(w.hwnd());
+        return;
+    }
+    w.Run();
 }
 
 void ShotDialog(HWND owner, DialogSpec& spec, const std::wstring& png) {

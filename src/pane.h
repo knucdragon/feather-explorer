@@ -8,7 +8,7 @@ class Pane;
 // 명령 줄 단추 (탐색기형 배치)
 enum PaneCmd {
     kCmdNone = 0, kCmdNewFolder, kCmdCut, kCmdCopy, kCmdPaste, kCmdRename, kCmdDelete,
-    kCmdSort, kCmdView, kCmdUndo, kCmdQuick, kCmdMore, kCmdPreview
+    kCmdSort, kCmdView, kCmdUndo, kCmdQuick, kCmdMore, kCmdPreview, kCmdSettings
 };
 
 class PaneHost : public FileListHost {

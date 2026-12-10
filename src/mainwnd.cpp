@@ -105,6 +105,7 @@ bool MainWindow::Create(bool startHidden) {
         ShowWindow(hwnd_, s.maximized ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
         SetFocus(Active().List().hwnd());
         ShowNewFeatureTip();
+        PostMessageW(hwnd_, WM_APP_ASK_WINE, 0, 0);
     }
     return true;
 }
@@ -464,6 +465,7 @@ bool MainWindow::ListKey(FileList* l, UINT vk, bool ctrl, bool shift, bool alt) 
     }
     // 보기
     if (ctrl && !shift && vk == 'H') { ToggleHidden(); return true; }
+    if (ctrl && !shift && !alt && vk == VK_OEM_COMMA) { ShowSettings(); return true; }
     if (ctrl && shift && vk == '5') { SetView(0); return true; }
     if (ctrl && shift && vk == '6') { SetView(1); return true; }
     if (alt && vk == VK_F2) { ToggleDual(); return true; }
@@ -851,8 +853,9 @@ std::wstring MainWindow::CommandHint(int cmd) {
     case kCmdView: return L"보기 방식 · 숨김 파일 · 두 창 보기 · 화면 배치";
     case kCmdUndo: return undo_.empty() ? L"되돌릴 작업 없음 · Ctrl+Z" : L"되돌리기: " + undo_.back().Label() + L" · Ctrl+Z";
     case kCmdQuick: return L"퀵메뉴: PDF·그림·압축 바로 작업 · 미리보기 중 Shift";
-    case kCmdMore: return L"더 보기: 새 탭·즐겨찾기·테마·윈도 연동";
+    case kCmdMore: return L"더 보기: 새 탭·폴더로 복사·즐겨찾기·설정";
     case kCmdPreview: return qv_ && qv_->IsOpen() ? L"미리보기 닫기 · Space" : L"미리보기 · Space (방향키로 다음 파일)";
+    case kCmdSettings: return L"설정: Win+E 연결 · 화면 배치 · 테마 · Ctrl+,";
     }
     return L"";
 }
@@ -898,6 +901,7 @@ void MainWindow::PaneCommand(Pane* p, int cmd, POINT anchor) {
     case kCmdQuick: ShowQuickMenu(anchor, {}, false); break;
     case kCmdMore: ShowAppMenu(anchor, false); break;
     case kCmdPreview: ToggleQuickView(); break;
+    case kCmdSettings: ShowSettings(); break;
     default: break;
     }
     if (!L.Renaming()) SetFocus(L.hwnd());
@@ -1333,13 +1337,108 @@ void MainWindow::FavoritesChanged() {
     Invalidate();
 }
 
-void MainWindow::ToggleWinE() {
-    bool on = !integration::IsWinEHookOn();
-    if (integration::SetWinEHook(on)) Cfg().winEHook = on;
-    if (on) ui::Info(hwnd_, L"Win+E로 깃털 탐색기가 열림",
-                     L"작업 표시줄의 탐색기 아이콘도 깃털 탐색기로 열림.\n기본 탐색기가 필요하면 메뉴의 '윈도 탐색기로 열기'를 쓰면 됨.\n같은 메뉴를 다시 누르면 원래대로 돌아감.",
-                     false, L"2328");
+void MainWindow::ToggleWinE() { SetWinE(!integration::IsWinEHookOn(), false); }
+
+void MainWindow::SetWinE(bool on, bool quiet) {
+    bool ok = integration::SetWinEHook(on);
+    if (ok) Cfg().winEHook = on;
+    Cfg().askedWinE = true;
     SaveState();
+    if (!ok) {
+        ui::Info(hwnd_, L"Win+E 연결을 바꾸지 못함", L"윈도 설정(레지스트리)에 쓰지 못함. 다시 해 보거나 PC를 다시 시작한 뒤 해 보면 됨.", true);
+        return;
+    }
+    if (quiet) Toast(L"2328", on ? L"Win+E로 깃털 탐색기가 열림" : L"Win+E는 윈도 탐색기로 돌아감");
+    else if (on)
+        ui::Info(hwnd_, L"Win+E로 깃털 탐색기가 열림",
+                 L"작업 표시줄의 탐색기 아이콘도 깃털 탐색기로 열림.\n윈도 탐색기가 필요하면 ⋯ → '윈도 탐색기로 열기'를 쓰면 됨.\n⋯ → 설정에서 언제든 원래대로 돌릴 수 있음.",
+                 false, L"2328");
+}
+
+ui::DialogSpec MainWindow::WinEQuestion() {
+    ui::DialogSpec s;
+    s.emoji = L"2328";
+    s.title = L"Win+E로 깃털 탐색기를 열까요?";
+    s.body = L"Win+E와 작업 표시줄의 탐색기 아이콘을 누르면 깃털 탐색기가 열림. 설정에서 언제든 바꿀 수 있음.";
+    s.options = {{1, L"1FAB6", L"깃털 탐색기로 열기 (추천)", L"Win+E · 작업 표시줄 탐색기 아이콘 · 내 PC 열기"},
+                 {2, L"1F9ED", L"윈도 탐색기 그대로 두기", L"필요하면 나중에 ⋯ → 설정에서 켬"}};
+    s.defaultId = 1;
+    s.cancelId = 2;
+    return s;
+}
+
+void MainWindow::MaybeAskWinE() {
+    if (shotMode_ || Cfg().askedWinE || !IsWindowVisible(hwnd_)) return;
+    if (integration::IsWinEHookOn()) { Cfg().askedWinE = true; SaveState(); return; }
+    Cfg().askedWinE = true;   // 고르지 않고 닫아도 다시 묻지 않음
+    SaveState();
+    ui::DialogSpec s = WinEQuestion();
+    if (ui::ShowDialog(hwnd_, s) == 1) SetWinE(true, true);
+    SetFocus(Active().List().hwnd());
+}
+
+// ── 설정 창: 자주 바꾸는 것만, 바로 적용 ──
+std::vector<ui::SettingRow> MainWindow::SettingRows() {
+    using R = ui::SettingRow;
+    std::vector<R> v;
+    auto head = [&](const wchar_t* t) { R r; r.kind = R::Head; r.title = t; v.push_back(r); };
+    auto toggle = [&](int id, const wchar_t* emoji, const wchar_t* title, const wchar_t* desc, bool on, bool disabled = false) {
+        R r; r.kind = R::Toggle; r.id = id; r.emoji = emoji; r.title = title; r.desc = desc; r.on = on; r.disabled = disabled; v.push_back(r);
+    };
+    auto choice = [&](int id, const wchar_t* emoji, const wchar_t* title, const wchar_t* desc, std::vector<std::wstring> ch, int sel) {
+        R r; r.kind = R::Choice; r.id = id; r.emoji = emoji; r.title = title; r.desc = desc; r.choices = std::move(ch); r.choice = sel; v.push_back(r);
+    };
+    auto button = [&](int id, const wchar_t* emoji, const wchar_t* title, const wchar_t* desc, const wchar_t* btn) {
+        R r; r.kind = R::Button; r.id = id; r.emoji = emoji; r.title = title; r.desc = desc; r.button = btn; v.push_back(r);
+    };
+    head(L"기본 탐색기");
+    toggle(20, L"2328", L"Win+E로 깃털 탐색기 열기", L"Win+E · 작업 표시줄의 탐색기 아이콘 · 내 PC 열기를 깃털 탐색기로. 끄면 원래대로",
+           integration::IsWinEHookOn());
+    toggle(23, L"1F680", L"윈도 시작할 때 미리 띄워 두기", L"트레이에 숨어 있다가 Win+E·Ctrl+Alt+E에 바로 열림",
+           integration::IsAutoStartOn());
+    {
+        R r; r.kind = R::Note; r.emoji = L"26A1"; r.title = L"Ctrl+Alt+E";
+        r.desc = L"어디서든 깃털 탐색기를 불러옴 (늘 켜져 있음)";
+        v.push_back(r);
+    }
+    button(22, L"1F9ED", L"윈도 탐색기로 열기", L"지금 폴더를 윈도 기본 탐색기로 엶", L"열기");
+    head(L"화면");
+    choice(15, L"1F5C2", L"화면 배치", L"탐색기형: 탐색 창·검색·명령 줄 / 간결형: 목록을 가장 넓게", {L"탐색기형", L"간결형"}, Explorer() ? 0 : 1);
+    choice(40, L"1F3A8", L"화면 테마", L"", {L"윈도 설정", L"밝게", L"어둡게"}, Cfg().theme);
+    toggle(14, L"1F4C2", L"탐색 창", L"왼쪽에 바탕 화면·다운로드·즐겨찾기·드라이브 (탐색기형)", Explorer() && Cfg().showNav, !Explorer());
+    toggle(13, L"1FA9F", L"두 창 보기", L"두 폴더를 나란히 · Alt+F2", Cfg().dual);
+    toggle(12, L"1F440", L"숨김 파일 보기", L"Ctrl+H", Cfg().showHidden);
+    head(L"파일 작업");
+    toggle(21, L"270B", L"끌어 놓아 옮길 때 확인", L"마우스로 끌어 옮기기 전에 한 번 물어봄 (실수로 옮기는 것 막기)", Cfg().confirmMove);
+    head(L"정보");
+    {
+        R r; r.kind = R::Note; r.emoji = L"1FAB6";
+        r.title = std::wstring(L"깃털 탐색기 v") + APP_VERSION;
+        r.desc = L"설정은 이 PC의 내 계정에만 저장됨";
+        v.push_back(r);
+    }
+    return v;
+}
+
+void MainWindow::SettingChanged(int id, int value) {
+    switch (id) {
+    case 20: SetWinE(value != 0, true); return;
+    case 23: integration::SetAutoStart(value != 0); return;
+    case 22: integration::OpenInWindowsExplorer(Active().Path()); return;
+    case 15: SetLayout(value); break;
+    case 40: SetThemeMode(value); return;
+    case 14: if (Cfg().showNav != (value != 0)) ToggleNav(); break;
+    case 13: if (Cfg().dual != (value != 0)) ToggleDual(); break;
+    case 12: if (Cfg().showHidden != (value != 0)) ToggleHidden(); break;
+    case 21: Cfg().confirmMove = value != 0; break;
+    default: return;
+    }
+    SaveState();
+}
+
+void MainWindow::ShowSettings(const std::wstring& shotPng) {
+    ui::ShowSettings(hwnd_, L"설정", [this]() { return SettingRows(); }, [this](int id, int v) { SettingChanged(id, v); }, shotPng);
+    if (shotPng.empty()) SetFocus(Active().List().hwnd());
 }
 
 void MainWindow::ToggleAutoStart() {
@@ -1395,29 +1494,19 @@ std::vector<ui::MenuItem> MainWindow::AppMenuItems() {
         m.text = (!pc && Cfg().IsFavorite(t->path)) ? L"이 폴더를 즐겨찾기에서 빼기" : L"이 폴더를 즐겨찾기에 추가";
         v.push_back(m);
     }
+    if (!Explorer()) {
+        // 간결형은 보기 ▾가 없으므로 여기에 (탐색기형은 명령 줄의 보기 ▾)
+        v.push_back(ui::MenuItem::Sep());
+        v.push_back(ui::MenuItem::Head(L"보기"));
+        radio(10, L"여러 열 목록", t && t->viewMode == 0, L"Ctrl+Shift+5");
+        radio(11, L"자세히", t && t->viewMode == 1, L"Ctrl+Shift+6");
+        toggle(12, L"1F440", L"숨김 파일 보기", Cfg().showHidden, L"Ctrl+H");
+        toggle(13, L"1FA9F", L"두 창 보기", Cfg().dual, L"Alt+F2");
+    }
     v.push_back(ui::MenuItem::Sep());
-    v.push_back(ui::MenuItem::Head(L"보기"));
-    radio(10, L"여러 열 목록", t && t->viewMode == 0, L"Ctrl+Shift+5");
-    radio(11, L"자세히", t && t->viewMode == 1, L"Ctrl+Shift+6");
-    toggle(12, L"1F440", L"숨김 파일 보기", Cfg().showHidden, L"Ctrl+H");
-    toggle(13, L"1FA9F", L"두 창 보기", Cfg().dual, L"Alt+F2");
-    toggle(14, L"1F5C2", L"탐색 창", Explorer() && Cfg().showNav);
-    v.push_back(ui::MenuItem::Sep());
-    v.push_back(ui::MenuItem::Head(L"화면 배치"));
-    radio(15, L"탐색기형 (탐색 창·검색·명령 줄)", Explorer());
-    radio(16, L"간결형 (목록을 가장 넓게)", !Explorer());
-    v.push_back(ui::MenuItem::Sep());
-    v.push_back(ui::MenuItem::Head(L"화면 테마"));
-    radio(40, L"윈도 설정 따라가기", Cfg().theme == 0);
-    radio(41, L"밝게", Cfg().theme == 1);
-    radio(42, L"어둡게", Cfg().theme == 2);
-    v.push_back(ui::MenuItem::Sep());
-    v.push_back(ui::MenuItem::Head(L"윈도 연동"));
-    toggle(20, L"2328", L"Win+E로 깃털 탐색기 열기", integration::IsWinEHookOn());
-    toggle(23, L"1F4CC", L"윈도 시작할 때 트레이에 띄우기", integration::IsAutoStartOn());
-    toggle(21, L"270B", L"끌어 놓아 옮길 때 확인", Cfg().confirmMove);
+    // 설정 창: Win+E 연결·화면 배치·테마 등 (메뉴가 길어지지 않게 한곳에)
+    item(50, L"2699", L"설정 (Win+E 연결·배치·테마)", L"Ctrl+,");
     item(22, L"1F9ED", L"현재 폴더를 윈도 탐색기로 열기");
-    v.push_back(ui::MenuItem::Sep());
     std::wstring ver = std::wstring(L"v") + APP_VERSION;
     ui::MenuItem about; about.id = 31; about.emoji = L"1FAB6"; about.text = L"깃털 탐색기 정보"; about.hint = ver; v.push_back(about);
     item(30, L"1F44B", L"끝내기");
@@ -1447,6 +1536,7 @@ void MainWindow::RunAppMenuCommand(int cmd) {
     case 30: Quit(); return;
     case 31: ShowAbout(); break;
     case 40: case 41: case 42: SetThemeMode(cmd - 40); break;
+    case 50: ShowSettings(); return;
     default: return;
     }
     SaveState();
@@ -1483,6 +1573,7 @@ void MainWindow::TrayMenu() {
     m.id = 1; m.emoji = L"1FAB6"; m.text = L"깃털 탐색기 열기"; m.hint = L"Ctrl+Alt+E"; v.push_back(m);
     m = {}; m.id = 2; m.emoji = L"2328"; m.text = L"Win+E로 깃털 탐색기 열기"; m.kind = ui::ItemKind::Toggle; m.checked = integration::IsWinEHookOn(); v.push_back(m);
     m = {}; m.id = 3; m.emoji = L"1F9ED"; m.text = L"윈도 탐색기 열기"; v.push_back(m);
+    m = {}; m.id = 5; m.emoji = L"2699"; m.text = L"설정"; v.push_back(m);
     v.push_back(ui::MenuItem::Sep());
     m = {}; m.id = 4; m.emoji = L"1F44B"; m.text = L"끝내기"; v.push_back(m);
     SetForegroundWindow(hwnd_);
@@ -1492,6 +1583,7 @@ void MainWindow::TrayMenu() {
     else if (cmd == 2) ToggleWinE();
     else if (cmd == 3) integration::OpenInWindowsExplorer(L"");
     else if (cmd == 4) Quit();
+    else if (cmd == 5) { ShowMain(); ShowSettings(); }
 }
 
 void MainWindow::RegisterHotkey() {
@@ -1505,6 +1597,7 @@ void MainWindow::ShowMain() {
     SetForegroundWindow(hwnd_);
     SetFocus(Active().List().hwnd());
     ShowNewFeatureTip();
+    PostMessageW(hwnd_, WM_APP_ASK_WINE, 0, 0);
 }
 
 void MainWindow::ToggleMain() {
@@ -1669,6 +1762,9 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         break;
     case WM_CLIPBOARDUPDATE:
         BarsChanged();
+        return 0;
+    case WM_APP_ASK_WINE:
+        MaybeAskWinE();
         return 0;
     case WM_DEVICECHANGE:
         // USB 등을 꽂거나 뺐으면 탐색 창·내 PC 드라이브 목록을 다시 읽음
@@ -2147,6 +2243,12 @@ void MainWindow::RunShots(const std::wstring& dir) {
     CaptureWindowPng(hwnd_, util::Join(dir, L"16-preview-docked.png"), true);
     cmdHint_.clear();
     if (qv_) qv_->Close();
+    // 설정 창 · 처음 한 번 묻는 Win+E 질문
+    ShowSettings(util::Join(dir, L"19-settings.png"));
+    {
+        ui::DialogSpec q = WinEQuestion();
+        ui::ShotDialog(hwnd_, q, util::Join(dir, L"20-ask-wine.png"));
+    }
     // 화면 배치 비교: 간결형 두 창 · 탐색기형 두 창
     Cfg().dual = true;
     Cfg().layout = 1;

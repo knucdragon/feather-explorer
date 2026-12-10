@@ -3,6 +3,7 @@
 //  - 윈도 기본 대화 상자(TaskDialog·MessageBox)와 기본 메뉴 대신 사용
 #pragma once
 #include "gfx.h"
+#include <functional>
 
 namespace ui {
 
@@ -42,6 +43,24 @@ int PopupMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool
 bool Confirm(HWND owner, const std::wstring& title, const std::wstring& body, const std::wstring& yes, bool danger,
              const std::wstring& emoji = L"");
 void Info(HWND owner, const std::wstring& title, const std::wstring& body, bool warn = false, const std::wstring& emoji = L"");
+
+// ── 설정 창 ──
+// 줄 하나: 머리(Head) · 켜고 끄기(Toggle) · 여러 중 하나(Choice) · 단추(Button) · 안내 글(Note)
+struct SettingRow {
+    enum Kind { Head, Toggle, Choice, Button, Note };
+    Kind kind = Note;
+    int id = 0;
+    std::wstring emoji, title, desc;
+    bool on = false;                     // Toggle
+    std::vector<std::wstring> choices;   // Choice
+    int choice = 0;
+    std::wstring button;                 // Button 글자
+    bool disabled = false;
+};
+// 모달로 띄움. 바꾸면 바로 change(id, 값)을 부르고(토글 0/1, 선택지 번호, 단추 0) rows()로 다시 그림
+// shotPng가 있으면 화면 확인용으로 그림만 저장하고 닫음
+void ShowSettings(HWND owner, const std::wstring& title, std::function<std::vector<SettingRow>()> rows,
+                  std::function<void(int, int)> change, const std::wstring& shotPng = L"");
 
 // 화면 확인용: 대화 상자·메뉴를 띄운 채로 그림 저장
 void ShotDialog(HWND owner, DialogSpec& spec, const std::wstring& png);

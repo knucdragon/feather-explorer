@@ -98,6 +98,7 @@ void Settings::Load() {
     hotkeyVk = (UINT)I(L"Operation", L"hotkeyVk", 'E');
     trayTipShown = I(L"Operation", L"trayTipShown", 0) != 0;
     tipVersion = I(L"Operation", L"tipVersion", 0);
+    askedWinE = I(L"Operation", L"askedWinE", 0) != 0;
     for (int p = 0; p < 2; ++p) {
         std::wstring sec = L"Pane" + std::to_wstring(p);
         PaneSettings& ps = pane[p];
@@ -147,7 +148,7 @@ void Settings::Save() const {
     ki(L"colExt", colExt); ki(L"colSize", colSize); ki(L"colDate", colDate); ki(L"colAttr", colAttr);
     sec(L"Operation");
     ki(L"confirmMove", confirmMove); ki(L"winEHook", winEHook);
-    ki(L"hotkeyMods", (int)hotkeyMods); ki(L"hotkeyVk", (int)hotkeyVk); ki(L"trayTipShown", trayTipShown); ki(L"tipVersion", tipVersion);
+    ki(L"hotkeyMods", (int)hotkeyMods); ki(L"hotkeyVk", (int)hotkeyVk); ki(L"trayTipShown", trayTipShown); ki(L"tipVersion", tipVersion); ki(L"askedWinE", askedWinE);
     for (int p = 0; p < 2; ++p) {
         std::wstring name = L"Pane" + std::to_wstring(p);
         sec(name.c_str());

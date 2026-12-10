@@ -126,6 +126,12 @@ private:
     void RemoveFavorites(const std::vector<std::wstring>& paths);
     void FavoritesChanged();
     void ToggleWinE();
+    void SetWinE(bool on, bool quiet);   // quiet: 안내 창 없이 (설정 창·처음 질문에서)
+    void ShowSettings(const std::wstring& shotPng = L"");
+    std::vector<ui::SettingRow> SettingRows();
+    void SettingChanged(int id, int value);
+    void MaybeAskWinE();                 // 처음 한 번: Win+E로 깃털 탐색기를 열지 물음
+    ui::DialogSpec WinEQuestion();
     void ToggleAutoStart();
     void SetThemeMode(int mode);
 
