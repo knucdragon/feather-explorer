@@ -1498,6 +1498,25 @@ std::vector<ui::SettingRow> MainWindow::SettingRows() {
     auto button = [&](int id, const wchar_t* emoji, const wchar_t* title, const wchar_t* desc, const wchar_t* btn) {
         R r; r.kind = R::Button; r.id = id; r.emoji = emoji; r.title = title; r.desc = desc; r.button = btn; v.push_back(r);
     };
+    head(L"화면");
+    {
+        // 글자 크기: 목록·탭·주소·메뉴·미리보기의 글자와 줄 높이·아이콘이 함께 커짐
+        std::vector<std::wstring> ch;
+        int sel = 1;
+        for (int i = 0; i < kZoomLevelCount; ++i) {
+            ch.push_back(std::to_wstring(kZoomLevels[i]) + L"%");
+            if (kZoomLevels[i] == Cfg().zoom) sel = i;
+        }
+        choice(42, L"1F453", L"글자 크기", L"Ctrl+휠로도 바꿈", ch, sel);
+    }
+    button(43, L"1F58B", L"글꼴", (gfx::FontLabel(Cfg().font) + L" · 목록·주소·메뉴에 쓰는 글꼴").c_str(), L"바꾸기");
+    choice(15, L"1F5C2", L"화면 배치", L"탐색기형: 탐색 창·검색·명령 줄 / 간결형: 목록을 가장 넓게", {L"탐색기형", L"간결형"}, Explorer() ? 0 : 1);
+    choice(40, L"1F3A8", L"화면 테마", L"", {L"윈도 설정", L"밝게", L"어둡게"}, Cfg().theme);
+    choice(41, L"1F4C2", L"폴더·파일 순서", L"정렬할 때 폴더를 앞에 둘지, 파일을 앞에 둘지, 섞을지",
+           {L"폴더 먼저", L"파일 먼저", L"섞어서"}, Cfg().folderOrder);
+    toggle(14, L"1F4C2", L"탐색 창", L"왼쪽에 바탕 화면·다운로드·즐겨찾기·드라이브 (탐색기형)", Explorer() && Cfg().showNav, !Explorer());
+    toggle(13, L"1FA9F", L"두 창 보기", L"두 폴더를 나란히 · Alt+F2", Cfg().dual);
+    toggle(12, L"1F440", L"숨김 파일 보기", L"Ctrl+H", Cfg().showHidden);
     head(L"기본 탐색기");
     bool def = Cfg().defaultExplorer && integration::IsFolderHookOn();
     toggle(24, L"1FAB6", L"깃털 탐색기를 기본 탐색기로", L"Win+E · 폴더 열기 · 내려받은 파일의 '폴더 열기'까지 깃털 탐색기로. 끄면 원래대로", def);
@@ -1512,25 +1531,6 @@ std::vector<ui::SettingRow> MainWindow::SettingRows() {
         v.push_back(r);
     }
     button(22, L"1F9ED", L"윈도 탐색기로 열기", L"지금 폴더를 윈도 기본 탐색기로 엶", L"열기");
-    head(L"화면");
-    {
-        // 글자 크기: 목록·탭·주소·메뉴·미리보기의 글자와 줄 높이·아이콘이 함께 커짐
-        std::vector<std::wstring> ch;
-        int sel = 1;
-        for (int i = 0; i < kZoomLevelCount; ++i) {
-            ch.push_back(std::to_wstring(kZoomLevels[i]) + L"%");
-            if (kZoomLevels[i] == Cfg().zoom) sel = i;
-        }
-        choice(42, L"1F453", L"글자 크기", L"Ctrl+휠 · Ctrl++/−로도 바꿈", ch, sel);
-    }
-    button(43, L"1F58B", L"글꼴", (gfx::FontLabel(Cfg().font) + L" · 목록·주소·메뉴에 쓰는 글꼴").c_str(), L"바꾸기");
-    choice(15, L"1F5C2", L"화면 배치", L"탐색기형: 탐색 창·검색·명령 줄 / 간결형: 목록을 가장 넓게", {L"탐색기형", L"간결형"}, Explorer() ? 0 : 1);
-    choice(40, L"1F3A8", L"화면 테마", L"", {L"윈도 설정", L"밝게", L"어둡게"}, Cfg().theme);
-    choice(41, L"1F4C2", L"폴더·파일 순서", L"정렬할 때 폴더를 앞에 둘지, 파일을 앞에 둘지, 섞을지",
-           {L"폴더 먼저", L"파일 먼저", L"섞어서"}, Cfg().folderOrder);
-    toggle(14, L"1F4C2", L"탐색 창", L"왼쪽에 바탕 화면·다운로드·즐겨찾기·드라이브 (탐색기형)", Explorer() && Cfg().showNav, !Explorer());
-    toggle(13, L"1FA9F", L"두 창 보기", L"두 폴더를 나란히 · Alt+F2", Cfg().dual);
-    toggle(12, L"1F440", L"숨김 파일 보기", L"Ctrl+H", Cfg().showHidden);
     head(L"파일 작업");
     toggle(21, L"270B", L"끌어 놓아 옮길 때 확인", L"마우스로 끌어 옮기기 전에 한 번 물어봄 (실수로 옮기는 것 막기)", Cfg().confirmMove);
     head(L"정보");
