@@ -30,13 +30,15 @@ enum class ItemKind { Normal, Toggle, Radio, Separator, Header };
 struct MenuItem {
     int id = 0;
     std::wstring emoji, text, hint;
+    std::wstring font;            // 이 글꼴로 글자를 그림 (글꼴 고르기 미리보기). 비면 본문 글꼴
     ItemKind kind = ItemKind::Normal;
     bool checked = false, disabled = false;
     static MenuItem Sep() { MenuItem m; m.kind = ItemKind::Separator; return m; }
     static MenuItem Head(const std::wstring& t) { MenuItem m; m.kind = ItemKind::Header; m.text = t; return m; }
 };
 // anchor(화면 좌표)에 메뉴를 띄우고 고른 id(취소하면 0)를 돌려줌. above = 위쪽으로 펼침
-int PopupMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above = false);
+// maxHeight(DIP)를 주면 그보다 길 때 스크롤 (0이면 화면 높이까지). 고른(체크된) 항목이 보이게 열림
+int PopupMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above = false, float maxHeight = 0);
 
 // ── 자주 쓰는 대화 상자 ──
 // 확인 창. danger면 빨간 단추, 기본 단추는 '아니요'
@@ -61,9 +63,11 @@ struct SettingRow {
 // shotPng가 있으면 화면 확인용으로 그림만 저장하고 닫음
 void ShowSettings(HWND owner, const std::wstring& title, std::function<std::vector<SettingRow>()> rows,
                   std::function<void(int, int)> change, const std::wstring& shotPng = L"");
+// 설정 창의 단추를 눌러 change가 불리는 동안: 그 설정 창과 단추 왼쪽 아래(화면 좌표). 아니면 nullptr
+HWND SettingsAnchor(POINT& pt);
 
 // 화면 확인용: 대화 상자·메뉴를 띄운 채로 그림 저장
 void ShotDialog(HWND owner, DialogSpec& spec, const std::wstring& png);
-void ShotMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above, const std::wstring& png);
+void ShotMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above, const std::wstring& png, float maxHeight = 0);
 
 } // namespace ui

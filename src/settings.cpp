@@ -85,6 +85,8 @@ void Settings::Load() {
     activePane = I(L"Window", L"activePane", 0) ? 1 : 0;
     showHidden = I(L"View", L"showHidden", 0) != 0;
     theme = std::clamp(I(L"View", L"theme", 0), 0, 2);
+    zoom = SnapZoom(I(L"View", L"zoom", 100));
+    font = S(L"View", L"font");
     layout = std::clamp(I(L"View", L"layout", 0), 0, 1);
     folderOrder = std::clamp(I(L"View", L"folderOrder", 0), 0, 2);
     showNav = I(L"View", L"showNav", 1) != 0;
@@ -146,7 +148,7 @@ void Settings::Save() const {
     ki(L"x", x); ki(L"y", y); ki(L"w", w); ki(L"h", h);
     ki(L"maximized", maximized); ki(L"dual", dual); ki(L"split", (int)(split * 1000)); ki(L"activePane", activePane);
     sec(L"View");
-    ki(L"showHidden", showHidden); ki(L"theme", theme);
+    ki(L"showHidden", showHidden); ki(L"theme", theme); ki(L"zoom", zoom); kv(L"font", font);
     ki(L"layout", layout); ki(L"showNav", showNav); ki(L"navW", navW); ki(L"folderOrder", folderOrder);
     ki(L"colExt", colExt); ki(L"colSize", colSize); ki(L"colDate", colDate); ki(L"colAttr", colAttr);
     sec(L"Operation");

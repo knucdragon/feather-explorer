@@ -21,12 +21,24 @@ void FileList::OnThemeChanged() {
     iconBmps_.clear();
 }
 
-bool FileList::Create(HWND parent) {
-    if (!CreateChild(parent, 0, WS_VSCROLL | WS_HSCROLL | WS_TABSTOP)) return false;
+void FileList::MakeFonts() {
     fName_ = Format(12.5f);
     fSmall_ = Format(11.5f);
     fHeader_ = Format(11.5f, DWRITE_FONT_WEIGHT_MEDIUM);
     fBig_ = WrapFormat(13.5f, DWRITE_FONT_WEIGHT_MEDIUM);
+}
+
+// 글자 크기·글꼴이 바뀜: 글꼴을 새로 만들고, 한 화면에 들어가는 줄 수가 달라지므로 스크롤 막대도 다시 맞춤
+void FileList::OnLookChanged() {
+    MakeFonts();
+    if (editFont_ && !edit_) { DeleteObject(editFont_); editFont_ = nullptr; }
+    UpdateScrollBars();
+    if (tab_ && tab_->focus >= 0 && tab_->focus < Count()) EnsureVisible(tab_->focus);   // 보던 항목이 화면 밖으로 밀리지 않게
+}
+
+bool FileList::Create(HWND parent) {
+    if (!CreateChild(parent, 0, WS_VSCROLL | WS_HSCROLL | WS_TABSTOP)) return false;
+    MakeFonts();
     colExt_ = (float)Cfg().colExt; colSize_ = (float)Cfg().colSize; colDate_ = (float)Cfg().colDate; colAttr_ = (float)Cfg().colAttr;
     shell::DropTarget::Callbacks cb;
     cb.targetAt = [this](POINT pt) -> std::wstring {
@@ -685,7 +697,7 @@ void FileList::BeginRename(int index, const std::wstring& initialText) {
         lf.lfHeight = -PxI(12.5f);
         lf.lfCharSet = DEFAULT_CHARSET;
         lf.lfQuality = CLEARTYPE_QUALITY;
-        wcscpy_s(lf.lfFaceName, gfx::BodyFont());
+        wcsncpy_s(lf.lfFaceName, gfx::BodyFont(), _TRUNCATE);
         editFont_ = CreateFontIndirectW(&lf);
     }
     // 고쳐 쓰던 글자가 있으면(이름이 잘못돼 다시 연 경우) 그대로 이어서
@@ -863,6 +875,18 @@ LRESULT FileList::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MOUSEWHEEL: {
         shiftTap_ = false;
         if (!tab_) return 0;
+        // Ctrl+휠: 글자 크기 (윈도 탐색기·웹 브라우저처럼). 이름을 바꾸는 중에는 하지 않음
+        if (GET_KEYSTATE_WPARAM(wp) & MK_CONTROL) {
+            if (Renaming()) return 0;
+            zoomAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
+            int notches = zoomAccum_ / WHEEL_DELTA;
+            if (notches != 0) {
+                zoomAccum_ -= notches * WHEEL_DELTA;
+                host_->ListKey(this, notches > 0 ? VK_OEM_PLUS : VK_OEM_MINUS, true, false, false);
+            }
+            return 0;
+        }
+        zoomAccum_ = 0;
         // 터치패드처럼 잘게 오는 값은 모아서 처리
         wheelAccum_ += GET_WHEEL_DELTA_WPARAM(wp);
         UINT lines = 3;

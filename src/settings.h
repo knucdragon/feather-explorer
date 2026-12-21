@@ -1,6 +1,7 @@
 // 설정 — %APPDATA%\FeatherExplorer\settings.ini (UTF-16)
 #pragma once
 #include "common.h"
+#include <cstdlib>
 
 struct PaneSettings {
     std::vector<std::wstring> tabs;
@@ -25,6 +26,8 @@ struct Settings {
     bool showNav = true;              // 탐색기형의 왼쪽 탐색 창
     int navW = 210;                   // 탐색 창 너비(DIP)
     int theme = 0;                    // 0 윈도 설정 따라가기, 1 밝게, 2 어둡게
+    int zoom = 100;                   // 글자 크기(%) — kZoomLevels 중 하나
+    std::wstring font;                // 본문 글꼴 (빈 문자열 = 기본 프리텐다드)
     int colExt = 64, colSize = 84, colDate = 124, colAttr = 52;  // 자세히 보기 열 너비(DIP)
     // 동작
     bool confirmMove = true;          // 끌어 놓아 이동할 때 확인
@@ -48,3 +51,13 @@ struct Settings {
 };
 
 Settings& Cfg();
+
+// 고를 수 있는 글자 크기(%)
+inline constexpr int kZoomLevels[] = {90, 100, 115, 130, 150, 175};
+inline constexpr int kZoomLevelCount = (int)(sizeof(kZoomLevels) / sizeof(kZoomLevels[0]));
+// 가장 가까운 단계로
+inline int SnapZoom(int z) {
+    int best = 100;
+    for (int v : kZoomLevels) if (std::abs(v - z) < std::abs(best - z)) best = v;
+    return best;
+}

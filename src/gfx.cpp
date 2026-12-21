@@ -1,4 +1,5 @@
 #include "gfx.h"
+#include <algorithm>
 #include <cmath>
 #include "util.h"
 #include <dwmapi.h>
@@ -21,6 +22,8 @@ std::vector<std::wstring> g_fontFiles;   // 이름 바꾸기 칸(윈도 입력 �
 bool g_gdiFontsAdded = false;
 Com<IDWriteInMemoryFontFileLoader> g_memLoader;
 std::wstring g_body = L"Malgun Gothic", g_title;
+std::wstring g_defaultBody = L"Malgun Gothic";   // 기본 본문 글꼴 (프리텐다드) — 사용자가 고른 글꼴을 되돌릴 때
+bool g_defaultBundled = false;
 bool g_dark = false;
 
 // 토스 디자인 색 체계 (밝은 테마)
@@ -64,6 +67,24 @@ void PickFamilies() {
     else g_body = L"Malgun Gothic";
     if (g_titleBundled || HasFamily(sys.Get(), L"Paperlogy")) g_title = L"Paperlogy";
     else g_title = g_body;
+    g_defaultBody = g_body;
+    g_defaultBundled = g_bodyBundled;
+}
+
+// 글꼴 이름 중 원하는 언어의 것 (없으면 첫 번째)
+std::wstring LocalName(IDWriteLocalizedStrings* names, const wchar_t* locale) {
+    if (!names) return L"";
+    UINT32 idx = 0;
+    BOOL exists = FALSE;
+    if (locale) {
+        if (FAILED(names->FindLocaleName(locale, &idx, &exists)) || !exists) return L"";
+    }
+    UINT32 len = 0;
+    if (FAILED(names->GetStringLength(idx, &len))) return L"";
+    std::wstring s(len + 1, L'\0');
+    if (FAILED(names->GetString(idx, s.data(), len + 1))) return L"";
+    s.resize(len);
+    return s;
 }
 
 // 동봉 글꼴 파일만으로 글꼴 모음을 만듦 (시스템 글꼴 전체를 다시 묶지 않아 시작이 빠름)
@@ -176,6 +197,75 @@ IDWriteFactory* DW() { return g_dw.Get(); }
 IWICImagingFactory* WIC() { return g_wic.Get(); }
 const wchar_t* BodyFont() { return g_body.c_str(); }
 const wchar_t* TitleFont() { return g_title.c_str(); }
+
+static bool SameName(const std::wstring& a, const std::wstring& b) { return util::Lower(a) == util::Lower(b); }
+
+bool SetBodyFont(const std::wstring& family) {
+    if (family.empty() || SameName(family, L"Pretendard")) {
+        g_body = g_defaultBody;
+        g_bodyBundled = g_defaultBundled;
+        return true;
+    }
+    Com<IDWriteFontCollection> sys;
+    if (!g_dw || FAILED(g_dw->GetSystemFontCollection(sys.Put(), FALSE)) || !HasFamily(sys.Get(), family.c_str())) {
+        // 지워진 글꼴이면 기본 글꼴로
+        g_body = g_defaultBody;
+        g_bodyBundled = g_defaultBundled;
+        return false;
+    }
+    g_body = family;
+    g_bodyBundled = false;
+    return true;
+}
+
+bool IsDefaultBodyFont() { return g_body == g_defaultBody; }
+
+std::wstring FontLabel(const std::wstring& family) {
+    if (family.empty() || SameName(family, L"Pretendard") || SameName(family, L"Pretendard Variable")) return L"프리텐다드";
+    Com<IDWriteFontCollection> sys;
+    if (!g_dw || FAILED(g_dw->GetSystemFontCollection(sys.Put(), FALSE))) return family;
+    UINT32 idx = 0;
+    BOOL exists = FALSE;
+    if (FAILED(sys->FindFamilyName(family.c_str(), &idx, &exists)) || !exists) return family;
+    Com<IDWriteFontFamily> fam;
+    Com<IDWriteLocalizedStrings> names;
+    if (FAILED(sys->GetFontFamily(idx, fam.Put())) || FAILED(fam->GetFamilyNames(names.Put()))) return family;
+    std::wstring ko = LocalName(names.Get(), L"ko-kr");
+    return ko.empty() ? family : ko;
+}
+
+const std::vector<FontInfo>& HangulFonts() {
+    static std::vector<FontInfo> list;
+    static bool done = false;
+    if (done || !g_dw) return list;
+    done = true;
+    Com<IDWriteFontCollection> sys;
+    if (FAILED(g_dw->GetSystemFontCollection(sys.Put(), FALSE))) return list;
+    UINT32 n = sys->GetFontFamilyCount();
+    for (UINT32 i = 0; i < n; ++i) {
+        Com<IDWriteFontFamily> fam;
+        Com<IDWriteLocalizedStrings> names;
+        if (FAILED(sys->GetFontFamily(i, fam.Put())) || FAILED(fam->GetFamilyNames(names.Put()))) continue;
+        std::wstring en = LocalName(names.Get(), L"en-us");
+        if (en.empty()) en = LocalName(names.Get(), nullptr);
+        if (en.empty() || en[0] == L'@') continue;
+        // 기본 글꼴(프리텐다드)은 목록 맨 위 '기본'으로 따로 보여 줌
+        if (util::Lower(en).rfind(L"pretendard", 0) == 0) continue;
+        Com<IDWriteFont> font;
+        if (FAILED(fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, font.Put())))
+            continue;
+        if (font->IsSymbolFont()) continue;
+        BOOL ga = FALSE, hih = FALSE;
+        // 한글 글자(가·힣)가 모두 있는 글꼴만
+        if (FAILED(font->HasCharacter(0xAC00, &ga)) || !ga || FAILED(font->HasCharacter(0xD7A3, &hih)) || !hih) continue;
+        std::wstring ko = LocalName(names.Get(), L"ko-kr");
+        list.push_back({en, ko.empty() ? en : ko});
+    }
+    std::sort(list.begin(), list.end(), [](const FontInfo& a, const FontInfo& b) {
+        return CompareStringEx(L"ko-KR", NORM_IGNORECASE, a.label.c_str(), -1, b.label.c_str(), -1, nullptr, nullptr, 0) == CSTR_LESS_THAN;
+    });
+    return list;
+}
 const Palette& C() { return g_dark ? kDark : kLight; }
 bool IsDark() { return g_dark; }
 void SetDark(bool d) { g_dark = d; AllowDarkMenus(d); }
@@ -227,7 +317,9 @@ Com<IDWriteTextFormat> Format(float size, DWRITE_FONT_WEIGHT weight, const wchar
     Com<IDWriteTextFormat> f;
     const wchar_t* fam = family ? family : g_body.c_str();
     // 동봉한 글꼴이면 동봉 모음에서, 아니면 윈도 글꼴에서 찾음
-    bool bundled = (g_bodyBundled && g_body == fam) || (g_titleBundled && g_title == fam);
+    // (사용자가 다른 글꼴을 골랐어도 '프리텐다드' 미리보기는 동봉한 것으로 그리도록 이름으로 확인)
+    bool bundled = (g_bodyBundled && g_body == fam) || (g_titleBundled && g_title == fam) ||
+                   (g_defaultBundled && g_defaultBody == fam);
     g_dw->CreateTextFormat(fam, bundled ? g_fonts.Get() : nullptr, weight, DWRITE_FONT_STYLE_NORMAL,
                            DWRITE_FONT_STRETCH_NORMAL, size, L"ko-KR", f.Put());
     if (!f) return f;
@@ -329,6 +421,30 @@ bool D2DWindow::CreateTop(const wchar_t* title, DWORD style, DWORD exStyle, HWND
     ApplyFrame(hw, popup);
     return true;
 }
+
+void D2DWindow::RefreshLook() {
+    if (!hwnd_) return;
+    scale_ = DpiScale(hwnd_);
+    ResetTarget();
+    OnDeviceLost();
+    OnLookChanged();
+    Invalidate();
+}
+
+static BOOL CALLBACK RefreshOne(HWND h, LPARAM) {
+    wchar_t cls[64] = {};
+    if (GetClassNameW(h, cls, 64) && (wcscmp(cls, kClass) == 0 || wcscmp(cls, L"FeatherD2DPopup") == 0))
+        if (auto* w = reinterpret_cast<D2DWindow*>(GetWindowLongPtrW(h, GWLP_USERDATA))) w->RefreshLook();
+    return TRUE;
+}
+
+static BOOL CALLBACK RefreshTop(HWND h, LPARAM lp) {
+    RefreshOne(h, lp);
+    EnumChildWindows(h, RefreshOne, lp);   // 자식의 자식까지 모두
+    return TRUE;
+}
+
+void RefreshAllWindows() { EnumThreadWindows(GetCurrentThreadId(), RefreshTop, 0); }
 
 float D2DWindow::ClientW() const { RECT r{}; GetClientRect(hwnd_, &r); return (r.right - r.left) / scale_; }
 float D2DWindow::ClientH() const { RECT r{}; GetClientRect(hwnd_, &r); return (r.bottom - r.top) / scale_; }

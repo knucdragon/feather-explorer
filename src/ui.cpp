@@ -401,7 +401,7 @@ int DialogWindow::Run() {
 class MenuWindow : public D2DWindow {
 public:
     explicit MenuWindow(const std::vector<MenuItem>& items) : items_(items) {}
-    bool Build(HWND owner, POINT anchor, bool above);
+    bool Build(HWND owner, POINT anchor, bool above, float maxHeight = 0);
     int Run();
 
 protected:
@@ -429,9 +429,11 @@ private:
     HWND startFg_ = nullptr;
     UINT32 menuBg_ = 0xFFFFFF;
     Com<IDWriteTextFormat> fText_, fHint_, fHead_;
+    std::map<std::wstring, Com<IDWriteTextFormat>> fFont_;   // 글꼴 미리보기 항목 (그릴 때 만듦)
+    IDWriteTextFormat* ItemFormat(const MenuItem& m);
 };
 
-bool MenuWindow::Build(HWND owner, POINT anchor, bool above) {
+bool MenuWindow::Build(HWND owner, POINT anchor, bool above, float maxHeight) {
     if (!CreateTop(L"", WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE, owner, anchor.x, anchor.y, 1, 1)) return false;
     fText_ = Format(13.f);
     fHint_ = Format(12.f);
@@ -441,7 +443,8 @@ bool MenuWindow::Build(HWND owner, POINT anchor, bool above) {
     bool anyToggle = false, anyRadio = false;
     for (auto& m : items_) {
         if (!m.emoji.empty()) lead_ = true;
-        textW = std::max(textW, MeasureText(m.kind == ItemKind::Header ? fHead_.Get() : fText_.Get(), m.text));
+        // 글꼴 미리보기 항목은 글꼴 파일을 다 읽지 않도록 본문 글꼴로 어림 (+15%)
+        textW = std::max(textW, MeasureText(m.kind == ItemKind::Header ? fHead_.Get() : fText_.Get(), m.text) * (m.font.empty() ? 1.f : 1.15f));
         if (!m.hint.empty()) hintW = std::max(hintW, MeasureText(fHint_.Get(), m.hint));
         if (m.kind == ItemKind::Toggle) anyToggle = true;
         if (m.kind == ItemKind::Radio) anyRadio = true;
@@ -456,7 +459,14 @@ bool MenuWindow::Build(HWND owner, POINT anchor, bool above) {
     MONITORINFO mi{sizeof(mi)};
     GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &mi);
     float maxH = Dip(mi.rcWork.bottom - mi.rcWork.top) - 16;
+    if (maxHeight > 0) maxH = std::min(maxH, maxHeight);
     viewH_ = std::min(contentH_, maxH);
+    // 고른 항목(라디오)이 첫 화면에 보이도록
+    for (int i = 0; i < (int)items_.size(); ++i)
+        if (items_[i].kind == ItemKind::Radio && items_[i].checked) {
+            if (tops_[i] + ItemH(items_[i]) + 6 > viewH_) scroll_ = std::max(0.f, std::min(contentH_ - viewH_, tops_[i] - viewH_ / 3));
+            break;
+        }
     int w = PxI(W_), h = PxI(viewH_);
     int x = anchor.x, yy = above ? anchor.y - h : anchor.y;
     if (!above && yy + h > mi.rcWork.bottom) yy = std::max<int>(mi.rcWork.top, anchor.y - h);
@@ -467,6 +477,13 @@ bool MenuWindow::Build(HWND owner, POINT anchor, bool above) {
     SetWindowPos(hwnd_, HWND_TOPMOST, x, yy, w, h, SWP_NOACTIVATE);
     GetCursorPos(&openPt_);
     return true;
+}
+
+IDWriteTextFormat* MenuWindow::ItemFormat(const MenuItem& m) {
+    if (m.font.empty()) return fText_.Get();
+    auto it = fFont_.find(m.font);
+    if (it == fFont_.end()) it = fFont_.emplace(m.font, Format(13.5f, DWRITE_FONT_WEIGHT_NORMAL, m.font.c_str())).first;
+    return it->second ? it->second.Get() : fText_.Get();
 }
 
 int MenuWindow::HitAt(float x, float y) const {
@@ -543,7 +560,7 @@ void MenuWindow::OnPaint(ID2D1DeviceContext*) {
             Text(m.hint, fHint_.Get(), D2D1::RectF(x, top, right, top + h), c.text3, DWRITE_TEXT_ALIGNMENT_TRAILING);
             right -= MeasureText(fHint_.Get(), m.hint) + 16;
         }
-        Text(m.text, fText_.Get(), D2D1::RectF(x, top, std::max(x, right), top + h), m.disabled ? c.disabled : c.text);
+        Text(m.text, ItemFormat(m), D2D1::RectF(x, top, std::max(x, right), top + h), m.disabled ? c.disabled : c.text);
     }
     dc_->PopAxisAlignedClip();
     if (contentH_ > viewH_) {
@@ -631,10 +648,10 @@ int ShowDialog(HWND owner, DialogSpec& spec) {
     return w.Run();
 }
 
-int PopupMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above) {
+int PopupMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above, float maxHeight) {
     if (items.empty()) return 0;
     MenuWindow w(items);
-    if (!w.Build(owner, anchor, above)) return 0;
+    if (!w.Build(owner, anchor, above, maxHeight)) return 0;
     return w.Run();
 }
 
@@ -661,6 +678,9 @@ void Info(HWND owner, const std::wstring& title, const std::wstring& body, bool 
 }
 
 // ════════════════ 설정 창 ════════════════
+static HWND g_anchorWnd = nullptr;   // 설정 창에서 방금 누른 단추 (메뉴를 띄울 자리)
+static POINT g_anchorPt{};
+
 // 줄마다 바로 적용 (따로 '확인'이 없음) — 바꾼 뒤에는 rows()로 실제 상태를 다시 읽어 보여 줌
 class SettingsWindow : public D2DWindow {
 public:
@@ -672,8 +692,11 @@ public:
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
+    void OnLookChanged() override;
 
 private:
+    void MakeFonts();
+    void Fit(bool center);   // 창 크기를 내용·화면에 맞춤
     struct Hit {
         int row = -1, seg = -1;
         bool close = false, done = false;
@@ -702,7 +725,7 @@ private:
     std::vector<float> titleH_, descH_;
     HWND owner_ = nullptr;
     Com<IDWriteTextFormat> fTitle_, fHead_, fRow_, fDesc_, fSeg_, fBtn_;
-    float W_ = 560, H_ = 600, contentH_ = 0, scroll_ = 0;
+    float W_ = 600, H_ = 600, contentH_ = 0, scroll_ = 0;
     D2D1_RECT_F closeR_{}, doneR_{};
     Hit hover_, press_;
     int focus_ = -1;
@@ -713,26 +736,51 @@ bool SettingsWindow::Build(HWND owner) {
     owner_ = owner ? GetAncestor(owner, GA_ROOT) : nullptr;
     POINT p0 = CenterPos(owner_, 100, 100);
     if (!CreateTop(APP_NAME, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME, 0, owner_, p0.x, p0.y, 100, 100)) return false;
+    MakeFonts();
+    rows_ = rowsFn_();
+    MARGINS m{1, 1, 1, 1};
+    DwmExtendFrameIntoClientArea(hwnd_, &m);
+    Fit(true);
+    return true;
+}
+
+void SettingsWindow::MakeFonts() {
     fTitle_ = Format(18.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, TitleFont());
     fHead_ = Format(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     fRow_ = WrapFormat(14.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     fDesc_ = WrapFormat(12.5f);
     fSeg_ = Format(12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     fBtn_ = Format(13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    rows_ = rowsFn_();
-    Layout();
-    // 화면 높이의 85%까지, 넘치면 스크롤
+}
+
+// 너비 600 · 높이는 내용만큼 (화면의 85%까지, 넘치면 스크롤). 글자를 크게 해서 화면보다 커지면 화면에 맞춤
+void SettingsWindow::Fit(bool center) {
     MONITORINFO mi{sizeof(mi)};
-    GetMonitorInfoW(MonitorFromWindow(owner_ ? owner_ : hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
-    float maxH = Dip(mi.rcWork.bottom - mi.rcWork.top) * 0.85f;
-    H_ = std::min(kHead + contentH_ + kFoot, std::max(360.f, maxH));
+    GetMonitorInfoW(MonitorFromWindow(center && owner_ ? owner_ : hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+    float workW = Dip(mi.rcWork.right - mi.rcWork.left), workH = Dip(mi.rcWork.bottom - mi.rcWork.top);
+    W_ = std::max(360.f, std::min(600.f, workW - 16));
+    Layout();
+    H_ = std::min(kHead + contentH_ + kFoot, std::max(std::min(360.f, workH - 16), workH * 0.85f));
     Layout();
     int w = PxI(W_), h = PxI(H_);
-    POINT p = CenterPos(owner_, w, h);
-    MARGINS m{1, 1, 1, 1};
-    DwmExtendFrameIntoClientArea(hwnd_, &m);
+    POINT p;
+    if (center) p = CenterPos(owner_, w, h);
+    else {
+        // 지금 자리의 가운데를 그대로 두고 크기만 바꿈 (화면 안으로)
+        RECT cur{};
+        GetWindowRect(hwnd_, &cur);
+        p = {(cur.left + cur.right) / 2 - w / 2, (cur.top + cur.bottom) / 2 - h / 2};
+        p.x = std::clamp<LONG>(p.x, mi.rcWork.left, std::max<LONG>(mi.rcWork.left, mi.rcWork.right - w));
+        p.y = std::clamp<LONG>(p.y, mi.rcWork.top, std::max<LONG>(mi.rcWork.top, mi.rcWork.bottom - h));
+    }
     SetWindowPos(hwnd_, nullptr, p.x, p.y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-    return true;
+}
+
+// 설정에서 글자 크기·글꼴을 바꾸면 설정 창도 바로 새 크기로 (보면서 고를 수 있게)
+void SettingsWindow::OnLookChanged() {
+    MakeFonts();
+    Fit(false);
+    EnsureVisible(focus_);
 }
 
 void SettingsWindow::Layout() {
@@ -813,8 +861,17 @@ void SettingsWindow::Activate(int i, int seg) {
         value = seg;
     } else if (r.kind == SettingRow::Button) {
         if (seg < 0 && !keyboard_) return;                            // 단추만 눌러야 실행
+        // 단추로 메뉴를 띄울 수 있게 단추 자리(화면 좌표, 왼쪽 아래)를 알려 둠
+        if (!segR_[i].empty()) {
+            const D2D1_RECT_F& b = segR_[i][0];
+            POINT pt{PxI(b.left), PxI(b.bottom + ViewTop() - scroll_ + 4)};
+            ClientToScreen(hwnd_, &pt);
+            g_anchorPt = pt;
+            g_anchorWnd = hwnd_;
+        }
     }
     change_(r.id, value);
+    g_anchorWnd = nullptr;
     if (!hwnd_) return;
     rows_ = rowsFn_();
     Layout();
@@ -1034,6 +1091,11 @@ void ShowSettings(HWND owner, const std::wstring& title, std::function<std::vect
     w.Run();
 }
 
+HWND SettingsAnchor(POINT& pt) {
+    pt = g_anchorPt;
+    return g_anchorWnd;
+}
+
 void ShotDialog(HWND owner, DialogSpec& spec, const std::wstring& png) {
     DialogWindow w(spec);
     if (!w.Build(owner)) return;
@@ -1044,9 +1106,9 @@ void ShotDialog(HWND owner, DialogSpec& spec, const std::wstring& png) {
     DestroyWindow(w.hwnd());
 }
 
-void ShotMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above, const std::wstring& png) {
+void ShotMenu(HWND owner, POINT anchor, const std::vector<MenuItem>& items, bool above, const std::wstring& png, float maxHeight) {
     MenuWindow w(items);
-    if (!w.Build(owner, anchor, above)) return;
+    if (!w.Build(owner, anchor, above, maxHeight)) return;
     ShowWindow(w.hwnd(), SW_SHOWNOACTIVATE);
     Pump(400);
     CaptureWindowPng(w.hwnd(), png);

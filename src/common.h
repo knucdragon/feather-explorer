@@ -65,11 +65,14 @@ private:
     T* p_ = nullptr;
 };
 
-// DPI 배율
+// 글자 크기 배율 (설정 '글자 크기', 1.0 = 100%) — 모든 창의 그리기 배율에 곱해 글자·줄 높이·아이콘이 함께 커짐
+inline float& UiZoom() { static float z = 1.f; return z; }
+
+// DPI 배율 × 글자 크기 배율 (창 틀처럼 실제 DPI가 필요한 곳은 GetDpiForWindow를 직접 씀)
 inline float DpiScale(HWND hwnd) {
     UINT dpi = hwnd ? GetDpiForWindow(hwnd) : 96;
     if (dpi == 0) dpi = 96;
-    return dpi / 96.0f;
+    return dpi / 96.0f * UiZoom();
 }
 inline int Px(HWND hwnd, float dip) { return (int)(dip * DpiScale(hwnd) + 0.5f); }
 

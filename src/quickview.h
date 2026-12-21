@@ -135,8 +135,10 @@ protected:
     void OnPaint(ID2D1DeviceContext* dc) override;
     LRESULT OnMessage(UINT msg, WPARAM wp, LPARAM lp) override;
     void OnDeviceLost() override;
+    void OnLookChanged() override;
 
 private:
+    void MakeFonts();
     float HeaderH() const { return 54.f; }
     float FooterH() const { return kind_ == Kind::Media ? 54.f : 0.f; }
     D2D1_RECT_F ContentRect() const;

@@ -33,6 +33,7 @@ public:
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
+    void OnLookChanged() override { f_ = gfx::Format(12.5f); laidW_ = -1; }   // 글자 크기·글꼴: 단추 폭을 다시 잼
 private:
     struct Btn {
         int cmd;
@@ -62,6 +63,7 @@ public:
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
+    void OnLookChanged() override { f_ = gfx::Format(12.5f); }
 private:
     struct Slot { float x, w; };
     std::vector<Slot> Layout() const;
@@ -95,6 +97,7 @@ protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
     void OnThemeChanged() override { if (editBrush_) { DeleteObject(editBrush_); editBrush_ = nullptr; } }
+    void OnLookChanged() override;
 private:
     struct Crumb { std::wstring path, label; float x, w; float sepX; };
     void BuildCrumbs();
@@ -102,6 +105,7 @@ private:
     void ShowChildrenMenu(const std::wstring& path, float x);
     void ShowHistoryMenu(bool back);     // 뒤로·앞으로 단추 오른쪽 클릭: 지나온 폴더 목록
     HWND MakeEdit(const std::wstring& text);
+    HFONT EditFont();                    // 입력 상자 글꼴 (지금 글자 크기·글꼴로)
     D2D1_RECT_F FilterChip() const;      // 거르는 중 표시 (오른쪽 끝) — 간결형
     D2D1_RECT_F SearchBox() const;       // 검색 상자 (탐색기형, 오른쪽 끝). 없으면 빈 사각형
     void PlaceEdit();                    // 입력 상자 자리·너비 맞춤

@@ -193,13 +193,25 @@ bool ProgressWindow::Open(HWND owner, int slot) {
     MARGINS m{1, 1, 1, 1};
     DwmExtendFrameIntoClientArea(hwnd_, &m);
     SetWindowPos(hwnd_, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    MakeFonts();
+    SetTimer(hwnd_, 1, 120, nullptr);
+    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
+    return true;
+}
+
+void ProgressWindow::MakeFonts() {
     fTitle_ = Format(17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, TitleFont());
     fBody_ = Format(13.f);
     fSmall_ = Format(12.f);
     fBtn_ = Format(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-    SetTimer(hwnd_, 1, 120, nullptr);
-    ShowWindow(hwnd_, SW_SHOWNOACTIVATE);
-    return true;
+}
+
+// 작업 중에 글자 크기·글꼴을 바꿈: 같은 자리에서 새 크기로
+void ProgressWindow::OnLookChanged() {
+    MakeFonts();
+    RECT r{};
+    GetWindowRect(hwnd_, &r);
+    SetWindowPos(hwnd_, nullptr, r.left, r.top, PxI(460), PxI(206), SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
 D2D1_RECT_F ProgressWindow::BtnCancel() const { float W = ClientW(), H = ClientH(); return D2D1::RectF(W - 112, H - 58, W - 24, H - 20); }

@@ -21,7 +21,9 @@ public:
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
+    void OnLookChanged() override;
 private:
+    void MakeFonts();
     D2D1_RECT_F BtnPause() const;
     D2D1_RECT_F BtnCancel() const;
     Job* job_;

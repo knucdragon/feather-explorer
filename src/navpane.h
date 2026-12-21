@@ -27,6 +27,7 @@ protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
     void OnDeviceLost() override { bmps_.clear(); }
+    void OnLookChanged() override { f_ = gfx::Format(13.f); }
 
 private:
     enum Kind { kPlace, kFavorite, kPC, kDrive };

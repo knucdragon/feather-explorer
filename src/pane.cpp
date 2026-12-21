@@ -438,19 +438,37 @@ void AddressBar::ShowHistoryMenu(bool back) {
     SetFocus(pane_->List().hwnd());
 }
 
-HWND AddressBar::MakeEdit(const std::wstring& text) {
+HFONT AddressBar::EditFont() {
     if (!font_) {
         gfx::EnsureGdiFonts();
         LOGFONTW lf{};
         lf.lfHeight = -PxI(13.f);
         lf.lfCharSet = DEFAULT_CHARSET;
         lf.lfQuality = CLEARTYPE_QUALITY;
-        wcscpy_s(lf.lfFaceName, gfx::BodyFont());
+        wcsncpy_s(lf.lfFaceName, gfx::BodyFont(), _TRUNCATE);
         font_ = CreateFontIndirectW(&lf);
     }
+    return font_;
+}
+
+// 글자 크기·글꼴이 바뀜: 주소 조각 폭을 다시 재고, 열려 있는 입력 상자도 새 글꼴·자리로
+void AddressBar::OnLookChanged() {
+    f_ = Format(13.f);
+    fChip_ = Format(12.f, DWRITE_FONT_WEIGHT_MEDIUM);
+    crumbs_.clear();
+    HFONT old = font_;
+    font_ = nullptr;
+    if (edit_) {
+        SendMessageW(edit_, WM_SETFONT, (WPARAM)EditFont(), TRUE);
+        PlaceEdit();
+    }
+    if (old) DeleteObject(old);
+}
+
+HWND AddressBar::MakeEdit(const std::wstring& text) {
     HWND e = CreateWindowExW(0, L"EDIT", text.c_str(), WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL, 0, 0, 10, 10, hwnd_,
                              nullptr, GetModuleHandleW(nullptr), nullptr);
-    SendMessageW(e, WM_SETFONT, (WPARAM)font_, TRUE);
+    SendMessageW(e, WM_SETFONT, (WPARAM)EditFont(), TRUE);
     SetWindowSubclass(e, &AddressBar::EditProc, 1, (DWORD_PTR)this);
     edit_ = e;
     PlaceEdit();

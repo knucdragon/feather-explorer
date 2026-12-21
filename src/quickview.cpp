@@ -514,6 +514,34 @@ void QuickView::OnThemeChanged() {
     brush2_.Reset();
 }
 
+void QuickView::MakeFonts() {
+    fTitle_ = Format(15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    fSub_ = Format(12.f);
+    fBtn_ = Format(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+    fSmall_ = Format(12.f);
+    fBig_ = Format(17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, TitleFont());
+    fBody_ = Format(13.5f, DWRITE_FONT_WEIGHT_NORMAL, nullptr, false, false);
+    // 코드용 고정폭: D2Coding이 있으면 그것, 없으면 Consolas (한글은 윈도가 알아서 채움)
+    const wchar_t* mono = L"Consolas";
+    {
+        Com<IDWriteFontCollection> sys;
+        UINT32 idx = 0;
+        BOOL has = FALSE;
+        if (SUCCEEDED(DW()->GetSystemFontCollection(sys.Put(), FALSE)) && SUCCEEDED(sys->FindFamilyName(L"D2Coding", &idx, &has)) && has)
+            mono = L"D2Coding";
+    }
+    fMono_ = Format(13.f, DWRITE_FONT_WEIGHT_NORMAL, mono, false, false);
+    if (fMono_) fMono_->SetIncrementalTabStop(13.f * 0.55f * 4);
+    layout_.Reset();   // 글 미리보기는 새 글꼴로 다시 배치
+}
+
+// 글자 크기·글꼴이 바뀜: 글꼴을 새로 만들고, 붙어 있는 창(처리기·동영상) 자리도 새 배율로
+void QuickView::OnLookChanged() {
+    MakeFonts();
+    LayoutChildren();
+    ClampScroll();
+}
+
 void QuickView::OnDeviceLost() {
     d2dBmp_.Reset();
 #if FE_HAS_SVG
@@ -555,23 +583,7 @@ void QuickView::Show(HWND owner, const std::wstring& path, bool isDir) {
         if (!CreateTop(L"미리보기", WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN, WS_EX_NOACTIVATE, owner, orc.left, orc.top, 100, 100)) return;
         MARGINS mg{1, 1, 1, 1};
         DwmExtendFrameIntoClientArea(hwnd_, &mg);
-        fTitle_ = Format(15.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        fSub_ = Format(12.f);
-        fBtn_ = Format(13.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
-        fSmall_ = Format(12.f);
-        fBig_ = Format(17.f, DWRITE_FONT_WEIGHT_SEMI_BOLD, TitleFont());
-        fBody_ = Format(13.5f, DWRITE_FONT_WEIGHT_NORMAL, nullptr, false, false);
-        // 코드용 고정폭: D2Coding이 있으면 그것, 없으면 Consolas (한글은 윈도가 알아서 채움)
-        const wchar_t* mono = L"Consolas";
-        {
-            Com<IDWriteFontCollection> sys;
-            UINT32 idx = 0;
-            BOOL has = FALSE;
-            if (SUCCEEDED(DW()->GetSystemFontCollection(sys.Put(), FALSE)) && SUCCEEDED(sys->FindFamilyName(L"D2Coding", &idx, &has)) && has)
-                mono = L"D2Coding";
-        }
-        fMono_ = Format(13.f, DWRITE_FONT_WEIGHT_NORMAL, mono, false, false);
-        if (fMono_) fMono_->SetIncrementalTabStop(13.f * 0.55f * 4);
+        MakeFonts();
         hostWnd_ = MakeChild(hwnd_, L"FeatherQvHost", HostProc);
         SetWindowLongPtrW(hostWnd_, GWLP_USERDATA, (LONG_PTR)Ref(C().bg));
         worker_ = std::make_unique<LatestWorker>(false);

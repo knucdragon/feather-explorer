@@ -25,6 +25,16 @@ IWICImagingFactory* WIC();
 const wchar_t* BodyFont();   // 프리텐다드 (없으면 맑은 고딕)
 const wchar_t* TitleFont();  // 페이퍼로지 (없으면 본문 글꼴)
 void EnsureGdiFonts();       // 윈도 입력 상자(이름 바꾸기·주소)에도 같은 글꼴을 쓰도록 처음 쓸 때 등록
+// 본문 글꼴 바꾸기 (설정 '글꼴'). 빈 문자열 = 기본(프리텐다드). 이 PC에 없는 글꼴이면 기본으로 두고 false
+bool SetBodyFont(const std::wstring& family);
+bool IsDefaultBodyFont();
+// 글꼴 이름을 한국어 이름으로 (예: Malgun Gothic → 맑은 고딕, 빈 문자열 → 프리텐다드)
+std::wstring FontLabel(const std::wstring& family);
+// 이 PC에 깔린 한글 글꼴 (한국어 이름 순) — 처음 부를 때 한 번만 찾음
+struct FontInfo { std::wstring family, label; };
+const std::vector<FontInfo>& HangulFonts();
+// 글자 크기·글꼴을 바꾼 뒤 이 프로그램의 모든 창을 새 배율·글꼴로 다시 그림
+void RefreshAllWindows();
 
 Com<IDWriteTextFormat> Format(float sizeDip, DWRITE_FONT_WEIGHT weight = DWRITE_FONT_WEIGHT_NORMAL,
                               const wchar_t* family = nullptr, bool noWrap = true, bool ellipsis = true);
@@ -71,12 +81,15 @@ public:
     float ClientH() const;  // DIP
     void Move(int x, int y, int w, int h) { if (hwnd_) MoveWindow(hwnd_, x, y, w, h, TRUE); }
     void ThemeChanged() { OnThemeChanged(); Invalidate(); }
+    // 글자 크기·글꼴이 바뀜: 배율을 다시 읽고 그리기 자원·글꼴을 새로 만듦
+    void RefreshLook();
 
 protected:
     virtual void OnPaint(ID2D1DeviceContext* dc) = 0;
     virtual LRESULT OnMessage(UINT msg, WPARAM wp, LPARAM lp);
     virtual void OnDeviceLost() {}
     virtual void OnThemeChanged() {}
+    virtual void OnLookChanged() {}   // 글꼴(텍스트 형식)을 새로 만들 곳
 
     // 그리기 도우미 (DIP)
     void Fill(const D2D1_RECT_F& r, UINT32 rgb, float a = 1.f);

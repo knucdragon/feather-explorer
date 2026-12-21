@@ -83,8 +83,10 @@ protected:
     LRESULT OnMessage(UINT msg, WPARAM wp, LPARAM lp) override;
     void OnDeviceLost() override { iconBmps_.clear(); }
     void OnThemeChanged() override;
+    void OnLookChanged() override;
 
 private:
+    void MakeFonts();
     // 배치
     float RowH() const { return 22.f; }
     float HeaderH() const { return tab_ && tab_->viewMode == 1 ? 24.f : 0.f; }
@@ -141,6 +143,7 @@ private:
     HFONT editFont_ = nullptr;
     HBRUSH editBrush_ = nullptr;
     int wheelAccum_ = 0;
+    int zoomAccum_ = 0;     // Ctrl+휠 (글자 크기)
     // 클릭 후 선택 정리
     int pendingSingle_ = -1;
     bool shiftTap_ = false;

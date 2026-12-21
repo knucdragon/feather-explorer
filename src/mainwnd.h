@@ -52,6 +52,7 @@ public:
 protected:
     void OnPaint(ID2D1DeviceContext*) override;
     LRESULT OnMessage(UINT, WPARAM, LPARAM) override;
+    void OnLookChanged() override;
 
 private:
     Pane& Active() { return *panes_[active_]; }
@@ -141,6 +142,14 @@ private:
     ui::DialogSpec DefaultQuestion();
     void ToggleAutoStart();
     void SetThemeMode(int mode);
+    // 글자 크기·글꼴 (눈이 편하게) — 모든 창에 바로 반영
+    void SetZoom(int percent, bool toast);
+    void StepZoom(int dir);            // 1 크게, -1 작게, 0 보통(100%)
+    void SetBodyFontChoice(const std::wstring& family);
+    void ShowFontMenu(HWND owner, POINT pt);
+    std::vector<ui::MenuItem> FontMenuItems();
+    std::vector<ui::MenuItem> ViewMenuItems();
+    void ApplyLook();
 
     // 트레이·단축키
     void AddTray();

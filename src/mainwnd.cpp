@@ -468,6 +468,10 @@ bool MainWindow::ListKey(FileList* l, UINT vk, bool ctrl, bool shift, bool alt) 
     // 보기
     if (ctrl && !shift && vk == 'H') { ToggleHidden(); return true; }
     if (ctrl && !shift && !alt && vk == VK_OEM_COMMA) { ShowSettings(); return true; }
+    // 글자 크기: Ctrl + + / − / 0 (숫자판도) · Ctrl+휠
+    if (ctrl && !alt && (vk == VK_OEM_PLUS || vk == VK_ADD)) { StepZoom(1); return true; }
+    if (ctrl && !alt && (vk == VK_OEM_MINUS || vk == VK_SUBTRACT)) { StepZoom(-1); return true; }
+    if (ctrl && !shift && !alt && (vk == '0' || vk == VK_NUMPAD0)) { StepZoom(0); return true; }
     if (ctrl && shift && vk == '5') { SetView(0); return true; }
     if (ctrl && shift && vk == '6') { SetView(1); return true; }
     if (alt && vk == VK_F2) { ToggleDual(); return true; }
@@ -812,11 +816,11 @@ void MainWindow::Toast(const wchar_t* emoji, const std::wstring& text, bool undo
 }
 
 void MainWindow::ShowNewFeatureTip() {
-    if (Cfg().tipVersion >= 3 || shotMode_) return;
-    // 처음 설치: 미리보기 안내 / 업데이트: 배치가 윈도 탐색기처럼 바뀐 것과 되돌리는 곳
-    if (Cfg().fresh) Toast(L"2728", L"Space 미리보기 · Shift 퀵메뉴 · Ctrl+Z 되돌리기", false, 12000);
-    else Toast(L"2728", L"윈도 탐색기와 같은 배치로 바뀜 · 보기 ▾ → 간결형으로 되돌릴 수 있음", false, 12000);
-    Cfg().tipVersion = 3;
+    if (Cfg().tipVersion >= 4 || shotMode_) return;
+    // 처음 설치: 미리보기 안내 / 업데이트: 새로 생긴 글자 크기·글꼴
+    if (Cfg().fresh) Toast(L"2728", L"Space 미리보기 · Shift 퀵메뉴 · Ctrl+휠 글자 크기", false, 12000);
+    else Toast(L"1F453", L"글자 크기·글꼴을 바꿀 수 있음 · Ctrl+휠 또는 보기 ▾", false, 12000);
+    Cfg().tipVersion = 4;
     Cfg().Save();
 }
 
@@ -957,6 +961,12 @@ void MainWindow::SetFolderOrder(int order) {
 }
 
 void MainWindow::ShowViewMenu(POINT pt) {
+    int cmd = ui::PopupMenu(hwnd_, pt, ViewMenuItems());
+    if (cmd == 63) { ShowFontMenu(hwnd_, pt); return; }
+    RunAppMenuCommand(cmd);
+}
+
+std::vector<ui::MenuItem> MainWindow::ViewMenuItems() {
     TabState* t = Active().Active();
     std::vector<ui::MenuItem> v;
     auto radio = [&](int id, const wchar_t* text, bool on, const wchar_t* hint = L"") {
@@ -976,7 +986,15 @@ void MainWindow::ShowViewMenu(POINT pt) {
     v.push_back(ui::MenuItem::Head(L"화면 배치"));
     radio(15, L"탐색기형 (탐색 창·검색·명령 줄)", Explorer());
     radio(16, L"간결형 (목록을 가장 넓게)", !Explorer());
-    RunAppMenuCommand(ui::PopupMenu(hwnd_, pt, v));
+    v.push_back(ui::MenuItem::Sep());
+    v.push_back(ui::MenuItem::Head(L"글자 · 지금 " + std::to_wstring(Cfg().zoom) + L"%"));
+    {
+        ui::MenuItem m; m.id = 60; m.emoji = L"1F453"; m.text = L"글자 크게"; m.hint = L"Ctrl++ · Ctrl+휠"; m.disabled = Cfg().zoom >= kZoomLevels[kZoomLevelCount - 1]; v.push_back(m);
+        m = {}; m.id = 61; m.text = L"글자 작게"; m.hint = L"Ctrl+−"; m.disabled = Cfg().zoom <= kZoomLevels[0]; v.push_back(m);
+        if (Cfg().zoom != 100) { m = {}; m.id = 62; m.emoji = L"21A9"; m.text = L"보통 크기로 (100%)"; m.hint = L"Ctrl+0"; v.push_back(m); }
+        m = {}; m.id = 63; m.emoji = L"1F58B"; m.text = L"글꼴 바꾸기 · " + gfx::FontLabel(Cfg().font); v.push_back(m);
+    }
+    return v;
 }
 
 // ── 탐색 창 ──
@@ -1495,6 +1513,17 @@ std::vector<ui::SettingRow> MainWindow::SettingRows() {
     }
     button(22, L"1F9ED", L"윈도 탐색기로 열기", L"지금 폴더를 윈도 기본 탐색기로 엶", L"열기");
     head(L"화면");
+    {
+        // 글자 크기: 목록·탭·주소·메뉴·미리보기의 글자와 줄 높이·아이콘이 함께 커짐
+        std::vector<std::wstring> ch;
+        int sel = 1;
+        for (int i = 0; i < kZoomLevelCount; ++i) {
+            ch.push_back(std::to_wstring(kZoomLevels[i]) + L"%");
+            if (kZoomLevels[i] == Cfg().zoom) sel = i;
+        }
+        choice(42, L"1F453", L"글자 크기", L"Ctrl+휠 · Ctrl++/−로도 바꿈", ch, sel);
+    }
+    button(43, L"1F58B", L"글꼴", (gfx::FontLabel(Cfg().font) + L" · 목록·주소·메뉴에 쓰는 글꼴").c_str(), L"바꾸기");
     choice(15, L"1F5C2", L"화면 배치", L"탐색기형: 탐색 창·검색·명령 줄 / 간결형: 목록을 가장 넓게", {L"탐색기형", L"간결형"}, Explorer() ? 0 : 1);
     choice(40, L"1F3A8", L"화면 테마", L"", {L"윈도 설정", L"밝게", L"어둡게"}, Cfg().theme);
     choice(41, L"1F4C2", L"폴더·파일 순서", L"정렬할 때 폴더를 앞에 둘지, 파일을 앞에 둘지, 섞을지",
@@ -1523,6 +1552,14 @@ void MainWindow::SettingChanged(int id, int value) {
     case 15: SetLayout(value); break;
     case 40: SetThemeMode(value); return;
     case 41: SetFolderOrder(value); return;
+    case 42: SetZoom(kZoomLevels[std::clamp(value, 0, kZoomLevelCount - 1)], false); return;
+    case 43: {
+        POINT pt{};
+        HWND w = ui::SettingsAnchor(pt);
+        if (!w) GetCursorPos(&pt);
+        ShowFontMenu(w, pt);
+        return;
+    }
     case 14: if (Cfg().showNav != (value != 0)) ToggleNav(); break;
     case 13: if (Cfg().dual != (value != 0)) ToggleDual(); break;
     case 12: if (Cfg().showHidden != (value != 0)) ToggleHidden(); break;
@@ -1545,6 +1582,91 @@ void MainWindow::SetThemeMode(int mode) {
     Cfg().theme = mode;
     ApplyTheme();
     SaveState();
+}
+
+// ── 글자 크기·글꼴 ──
+void MainWindow::OnLookChanged() {
+    fStatus_ = Format(12.f);
+    fStatusB_ = Format(12.f, DWRITE_FONT_WEIGHT_SEMI_BOLD);
+}
+
+// 모든 창(목록·탭·주소·명령 줄·탐색 창·미리보기·설정·진행 창)을 새 배율·글꼴로 다시 그리고 배치
+void MainWindow::ApplyLook() {
+    gfx::RefreshAllWindows();
+    LayoutChildren();
+    RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
+void MainWindow::SetZoom(int percent, bool toast) {
+    percent = SnapZoom(percent);
+    if (percent != Cfg().zoom) {
+        Cfg().zoom = percent;
+        UiZoom() = percent / 100.f;
+        ApplyLook();
+        SaveState();
+    }
+    if (toast) Toast(L"1F453", L"글자 크기 " + std::to_wstring(percent) + L"%" + (percent == 100 ? L" (보통)" : L" · Ctrl+0은 보통"));
+}
+
+void MainWindow::StepZoom(int dir) {
+    if (dir == 0) { SetZoom(100, true); return; }
+    int idx = 1;
+    for (int i = 0; i < kZoomLevelCount; ++i) if (kZoomLevels[i] == Cfg().zoom) idx = i;
+    int next = std::clamp(idx + (dir > 0 ? 1 : -1), 0, kZoomLevelCount - 1);
+    if (next == idx) {
+        int edge = kZoomLevels[idx];
+        Toast(L"1F453", (dir > 0 ? L"글자 크기가 가장 큼 (" : L"글자 크기가 가장 작음 (") + std::to_wstring(edge) + L"%)");
+        return;
+    }
+    SetZoom(kZoomLevels[next], true);
+}
+
+void MainWindow::SetBodyFontChoice(const std::wstring& family) {
+    std::wstring f = family;
+    if (!gfx::SetBodyFont(f) || gfx::IsDefaultBodyFont()) f.clear();   // 기본(프리텐다드)·없는 글꼴은 빈 값으로
+    if (f == Cfg().font) return;
+    Cfg().font = f;
+    ApplyLook();
+    SaveState();
+}
+
+// 글꼴 고르기: 추천(읽기 편한 한글 글꼴 중 이 PC에 있는 것) → 이 PC의 다른 한글 글꼴. 글자를 그 글꼴로 보여 줌
+std::vector<ui::MenuItem> MainWindow::FontMenuItems() {
+    HCURSOR prev = SetCursor(LoadCursor(nullptr, IDC_WAIT));
+    const auto& fonts = gfx::HangulFonts();
+    SetCursor(prev);
+    std::wstring cur = util::Lower(Cfg().font);
+    std::vector<ui::MenuItem> v;
+    auto radio = [&](int id, const std::wstring& text, const std::wstring& font, bool on, const wchar_t* hint = L"") {
+        ui::MenuItem m; m.id = id; m.text = text; m.font = font; m.hint = hint; m.kind = ui::ItemKind::Radio; m.checked = on; v.push_back(m);
+    };
+    v.push_back(ui::MenuItem::Head(L"기본"));
+    radio(1, L"프리텐다드", L"Pretendard", cur.empty(), L"기본");
+    static const wchar_t* kPicks[] = {L"Malgun Gothic", L"NanumGothic", L"NanumBarunGothic", L"NanumSquare Neo", L"NanumSquare",
+                                      L"Noto Sans KR", L"Spoqa Han Sans Neo", L"SUIT", L"Gothic A1", L"HCR Dotum"};
+    std::vector<bool> used(fonts.size(), false);
+    bool head = false;
+    for (auto* want : kPicks)
+        for (size_t i = 0; i < fonts.size(); ++i)
+            if (!used[i] && util::Lower(fonts[i].family) == util::Lower(want)) {
+                if (!head) { v.push_back(ui::MenuItem::Head(L"읽기 편한 글꼴")); head = true; }
+                used[i] = true;
+                radio(100 + (int)i, fonts[i].label, fonts[i].family, util::Lower(fonts[i].family) == cur);
+            }
+    bool other = false;
+    for (size_t i = 0; i < fonts.size(); ++i) {
+        if (used[i]) continue;
+        if (!other) { v.push_back(ui::MenuItem::Sep()); v.push_back(ui::MenuItem::Head(L"이 PC의 다른 한글 글꼴")); other = true; }
+        radio(100 + (int)i, fonts[i].label, fonts[i].family, util::Lower(fonts[i].family) == cur);
+    }
+    return v;
+}
+
+void MainWindow::ShowFontMenu(HWND owner, POINT pt) {
+    int cmd = ui::PopupMenu(owner ? owner : hwnd_, pt, FontMenuItems(), false, 460.f);
+    const auto& fonts = gfx::HangulFonts();
+    if (cmd == 1) SetBodyFontChoice(L"");
+    else if (cmd >= 100 && cmd - 100 < (int)fonts.size()) SetBodyFontChoice(fonts[cmd - 100].family);
 }
 
 void MainWindow::ShowAbout() {
@@ -1601,7 +1723,7 @@ std::vector<ui::MenuItem> MainWindow::AppMenuItems() {
     }
     v.push_back(ui::MenuItem::Sep());
     // 설정 창: Win+E 연결·화면 배치·테마 등 (메뉴가 길어지지 않게 한곳에)
-    item(50, L"2699", L"설정 (Win+E 연결·배치·테마)", L"Ctrl+,");
+    item(50, L"2699", L"설정 (Win+E·글자 크기·배치·테마)", L"Ctrl+,");
     item(22, L"1F9ED", L"현재 폴더를 윈도 탐색기로 열기");
     std::wstring ver = std::wstring(L"v") + APP_VERSION;
     ui::MenuItem about; about.id = 31; about.emoji = L"1FAB6"; about.text = L"깃털 탐색기 정보"; about.hint = ver; v.push_back(about);
@@ -1633,6 +1755,9 @@ void MainWindow::RunAppMenuCommand(int cmd) {
     case 31: ShowAbout(); break;
     case 40: case 41: case 42: SetThemeMode(cmd - 40); break;
     case 50: ShowSettings(); return;
+    case 60: StepZoom(1); return;
+    case 61: StepZoom(-1); return;
+    case 62: StepZoom(0); return;
     default: return;
     }
     SaveState();
@@ -1900,7 +2025,9 @@ LRESULT MainWindow::OnMessage(UINT msg, WPARAM wp, LPARAM lp) {
         return TRUE;
     case WM_GETMINMAXINFO: {
         auto* mi = reinterpret_cast<MINMAXINFO*>(lp);
-        mi->ptMinTrackSize = {PxI(560), PxI(340)};
+        // 글자를 크게 해도 작은 화면에 창이 들어가도록 실제 DPI로만 셈
+        float dpi = GetDpiForWindow(hwnd_) / 96.f;
+        mi->ptMinTrackSize = {(int)(560 * dpi), (int)(340 * dpi)};
         return 0;
     }
     case WM_DPICHANGED: {
@@ -2388,5 +2515,22 @@ void MainWindow::RunShots(const std::wstring& dir) {
     LayoutChildren();
     Pump(800);
     CaptureWindowPng(hwnd_, util::Join(dir, L"18-explorer-dual.png"));
+    // 눈이 편하게: 글자 150% · 맑은 고딕 (한 창) → 보기 ▾ 메뉴 · 글꼴 고르기 · 설정 창
+    Cfg().dual = false;
+    LayoutChildren();
+    SetZoom(150, false);
+    SetBodyFontChoice(L"Malgun Gothic");
+    SetActive(0);
+    panes_[0]->ActivateTab(0);
+    SetFocus(Active().List().hwnd());
+    Toast(L"1F453", L"글자 크기 150% · Ctrl+0은 보통");
+    Pump(900);
+    CaptureWindowPng(hwnd_, util::Join(dir, L"21-text-150.png"));
+    pt = Active().Commands().AnchorOf(kCmdView);
+    ui::ShotMenu(hwnd_, pt, ViewMenuItems(), false, util::Join(dir, L"22-view-menu-150.png"));
+    ui::ShotMenu(hwnd_, pt, FontMenuItems(), false, util::Join(dir, L"23-font-menu.png"), 460.f);
+    ShowSettings(util::Join(dir, L"24-settings-150.png"));
+    SetZoom(100, false);
+    SetBodyFontChoice(L"");
     Cfg().theme = 0;
 }

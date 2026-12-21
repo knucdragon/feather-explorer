@@ -106,6 +106,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     Cfg().Load();
     gfx::SetDark(Cfg().theme == 0 ? gfx::SystemPrefersDark() : Cfg().theme == 2);
+    // 글자 크기·글꼴 (창을 만들기 전에) — 고른 글꼴이 지워졌으면 기본 글꼴로
+    UiZoom() = Cfg().zoom / 100.f;
+    if (!Cfg().font.empty() && !gfx::SetBodyFont(Cfg().font)) Cfg().font.clear();
 
     bool startHidden = has(L"/tray") && !shots;
     auto main = std::make_unique<MainWindow>();
